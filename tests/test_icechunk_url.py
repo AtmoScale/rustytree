@@ -1,8 +1,9 @@
 """Icechunk repositories on S3 opened from their URL (issue #289).
 
 ``xr.open_datatree("s3://bucket/prefix", engine="rustytree", branch="main")``
-opens the repository in Rust, through icechunk's own ``Repository::open``
-and ``readonly_session``: one client, and one download of the snapshot. An
+opens the repository in Rust, through ``open_session`` of
+``src/icechunk_store.rs``: one client, one read of the repository file, and
+one download of the snapshot. An
 ``s3://`` URL is an icechunk repository when ``branch=``, ``tag=`` or
 ``snapshot_id=`` is given, and a plain Zarr store otherwise; nothing is
 detected.
@@ -209,21 +210,61 @@ def test_first_open_reads_the_repository_file_once(s3: S3Stub, repo: Repo, keywo
     assert _keys(s3, "snapshots") == [f"snapshots/{snapshot}"]
 
 
-def test_open_preloads_the_manifests_icechunk_preloads(s3: S3Stub, repo: Repo) -> None:
-    """An open fetches in the background the manifests icechunk's own
-    ``readonly_session`` does: here, of the four coordinates `x`, `y`, `t`
-    and `z`, whose names icechunk's default configuration asks for, and of
-    no other array."""
+def _preloaded(s3: S3Stub, at_least: int) -> list[str]:
+    """The manifests requested in the background, once `at_least` have been
+    and no other request has come for half a second."""
+    deadline = time.monotonic() + 30
+    count, since = -1, time.monotonic()
+    while time.monotonic() < deadline:
+        if len(s3.reads) != count:
+            count, since = len(s3.reads), time.monotonic()
+        elif len(_keys(s3, "manifests")) >= at_least and time.monotonic() - since > 0.5:
+            break
+        time.sleep(0.01)
+    return sorted(_keys(s3, "manifests"))
 
-    def preloaded() -> list[str]:
-        deadline = time.monotonic() + 30
-        while len(_keys(s3, "manifests")) < 4 and time.monotonic() < deadline:
-            time.sleep(0.01)
-        return sorted(_keys(s3, "manifests"))
+
+_Condition = icechunk.ManifestPreloadCondition
+
+
+@pytest.mark.parametrize(
+    ("preload", "count"),
+    [
+        # By default the manifests of arrays named like coordinates: `x`,
+        # `y`, `t` and `z`.
+        (None, 4),
+        ({"preload_if": _Condition.false()}, 0),
+        # None of these three is a coordinate.
+        ({"preload_if": _Condition.name_matches("^(temp|big|v)$")}, 3),
+        # Each of the four coordinates is one chunk.
+        ({"max_total_refs": 2}, 2),
+        ({"max_total_refs": 0}, 0),
+        # Of the seven arrays, in path order.
+        ({"preload_if": _Condition.true(), "max_arrays_to_scan": 5}, 5),
+    ],
+    ids=["default", "false", "name-matches", "max-total-refs", "no-refs", "max-arrays-to-scan"],
+)
+def test_open_preloads_the_manifests_icechunk_preloads(
+    s3: S3Stub, tmp_path: Path, preload: dict[str, Any] | None, count: int
+) -> None:
+    """An open fetches in the background the manifests icechunk's own
+    ``readonly_session`` does, by the preload configuration stored in the
+    repository: rustytree's preload is a copy of icechunk's private one."""
+    config = None
+    if preload is not None:
+        config = icechunk.RepositoryConfig(
+            manifest=icechunk.ManifestConfig(preload=icechunk.ManifestPreloadConfig(**preload))
+        )
+    path = tmp_path / "repo"
+    repository = icechunk.Repository.create(
+        icechunk.local_filesystem_storage(str(path)), config=config
+    )
+    _commit(repository, "main", 1.0, "w")
+    s3.put_tree(path, PREFIX)
 
     session = _session_store(s3, branch="main")
-    expected = preloaded()
-    assert len(set(expected)) == 4, expected
+    expected = _preloaded(s3, count)
+    assert len(expected) == len(set(expected)) == count, expected
     del session
 
     s3.reads.clear()
@@ -234,7 +275,34 @@ def test_open_preloads_the_manifests_icechunk_preloads(s3: S3Stub, repo: Repo) -
         storage_options=s3_options(s3),
         lazy_indexes=True,
     )
-    assert preloaded() == expected
+    assert _preloaded(s3, count) == expected
+
+
+def test_version_1_repository_opens_through_icechunks_own_calls(s3: S3Stub, tmp_path: Path) -> None:
+    """A version-1 repository has no `repo` file, which takes one round trip
+    to find out: `repo` and the branch's ref object. Then come the requests
+    of ``Repository::open`` (those two and `config.yaml`, together), the ref
+    object again, from ``readonly_session``, and the snapshot."""
+    path = tmp_path / "v1"
+    repository = icechunk.Repository.create(
+        icechunk.local_filesystem_storage(str(path)), spec_version=1
+    )
+    first = _commit(repository, "main", 1.0, "w")
+    s3.put_tree(path, PREFIX)
+    tree = xr.open_datatree(
+        URL,
+        engine="rustytree",
+        branch="main",
+        storage_options=s3_options(s3),
+        lazy_indexes=True,
+    )
+    assert tree.attrs["scale"] == 1.0
+    sent = [read.key.removeprefix(f"{PREFIX}/") for read in s3.reads]
+    metadata = [key for key in sent if not key.startswith("manifests/")]
+    ref = "refs/branch.main/ref.json"
+    assert sorted(metadata[:2]) == [ref, "repo"]
+    assert sorted(metadata[2:5]) == ["config.yaml", ref, "repo"]
+    assert metadata[5:] == [ref, f"snapshots/{first}"]
 
 
 def test_each_open_of_a_branch_sees_its_tip(s3: S3Stub, repo: Repo) -> None:

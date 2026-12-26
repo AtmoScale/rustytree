@@ -76,10 +76,15 @@ manifest preload. Those two calls each download the `repo` object, one after
 the other. `open_session` downloads it once, with
 `Repository::fetch_spec_version`, and builds the session from icechunk's
 public parts (`RepoInfo`, `RepositoryConfig`, `AssetManager`,
-`VirtualChunkResolver`, `Session::create_readonly_session`). A test compares
-the serialized session with icechunk's own, so an icechunk release that opens
-a repository another way fails it. A version-1 repository has no `repo`
-object and goes through icechunk's two calls.
+`VirtualChunkResolver`, `Session::create_readonly_session`). A Rust test
+compares the serialized session with icechunk's own: the configuration, the
+storage settings, the limits of the asset manager, the virtual chunk resolver
+and the snapshot id. The preload is not part of those bytes.
+`preload_manifests` is a copy of icechunk 2.5.0's private function: stub tests
+compare its requests with icechunk's, and an icechunk bump compares the code
+by hand ([Bumping icechunk](contributing.md#bumping-icechunk)). A version-1
+repository has no `repo` object: it opens through icechunk's two calls, after
+the request that finds this out, which costs it one more round trip.
 
 The four icechunk rows read one snapshot and the two plain rows a store
 another process can rewrite: that is the store's `StoreContents`

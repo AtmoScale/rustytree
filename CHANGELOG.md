@@ -111,11 +111,14 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   already.
 - The open of an icechunk repository from its `s3://` URL, or from a local
   path, reads the repository file `repo` once instead of twice, one after the
-  other ([#305], #289). A first open with `lazy_indexes=True` of a store whose
-  `repo` is 1.1 MB took 1.67 s instead of 2.07, and of one with 47 KB 0.82 s
-  instead of 0.90 (medians of 15 fresh processes, release builds, connection
-  included). Each open still reads `repo`, so it sees the current tip of a
-  branch. A session (`session.store`) opens as before.
+  other ([#305], #289). That saves a first open about 0.27 s where `repo` is
+  1.1 MB and 0.07 s where it is 47 KB: the median time of the second read in
+  the request traces of 12 first opens of each store (release build, fresh
+  processes, anonymous reads of two stores on S3 in `us-east-1` from a laptop
+  on a shared network). Each open still reads `repo`, so it sees the current
+  tip of a branch. A session (`session.store`) opens as before. A version-1
+  repository has no `repo` file: it opens through icechunk's own calls, and
+  now costs one more round trip.
 - The `ValueError` for a `storage_options` value that is not a boolean no
   longer quotes the value ([#293], #289).
 - The links in the README, the docs, the package metadata, the xarray engine
