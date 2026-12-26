@@ -18,7 +18,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
 authors = [
-    { name = "Alfonso Ladino", email = "alfonso@atmoscale.ai" },
+    { name = "Alfonso Ladino", email = "alfonso8@illinois.edu" },
 ]
 keywords = ["xarray", "zarr", "datatree", "rust", "object-storage"]
 classifiers = [
@@ -77,6 +77,7 @@ dev = [
 Homepage = "https://github.com/AtmoScale/rustytree"
 Repository = "https://github.com/AtmoScale/rustytree"
 Documentation = "https://rustytree.readthedocs.io/"
+AtmoScale = "https://atmoscale.ai/"
 
 # xarray plugin discovery hook. With this, `xr.open_datatree(url, engine="rustytree")`
 # will resolve to RustytreeBackendEntrypoint via importlib.metadata.entry_points.

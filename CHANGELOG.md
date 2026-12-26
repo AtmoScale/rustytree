@@ -85,6 +85,9 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ### Changed
 
+- The README, the docs home page and the package metadata say that AtmoScale
+  maintains rustytree, and link to its website ([#306]). No behavior change.
+- The author email in the package metadata is updated ([#306]).
 - A missing icechunk repository, branch, tag or snapshot on a local path
   raises `KeyError`, with the message an `s3://` URL gives ([#299], #297).
   Code that catches the old error must now catch `KeyError`:
@@ -3537,4 +3540,5 @@ below.
 [#296]: https://github.com/AtmoScale/rustytree/pull/296
 [#298]: https://github.com/AtmoScale/rustytree/pull/298
 [#299]: https://github.com/AtmoScale/rustytree/pull/299
+[#306]: https://github.com/AtmoScale/rustytree/pull/306
 [#300]: https://github.com/AtmoScale/rustytree/pull/300

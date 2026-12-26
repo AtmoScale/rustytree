@@ -131,6 +131,14 @@ platforms.
 - [Contributing](https://rustytree.readthedocs.io/en/latest/contributing.html):
   build from source, run the tests, open a pull request.
 
+## About
+
+rustytree was created by Alfonso Ladino and is maintained by
+[AtmoScale](https://atmoscale.ai/), which builds open, cloud-native data infrastructure for
+weather radar. The article
+[Why large xarray DataTrees are slow to open](https://atmoscale.ai/insights/rustytree-xarray-zarr-engine.html)
+explains the problem that rustytree solves.
+
 ## License
 
 [Apache License 2.0](https://github.com/AtmoScale/rustytree/blob/main/LICENSE).
