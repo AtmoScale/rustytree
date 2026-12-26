@@ -18,6 +18,7 @@ import os
 import pickle
 import subprocess
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -173,9 +174,6 @@ def test_first_open_downloads_the_snapshot_once(
     )
     tree.load()
     assert _keys(s3, "snapshots") == [f"snapshots/{repo.main}"]
-    # `Repository::open` and `readonly_session` each read the repository
-    # file; step 2 of #289 is to read it once.
-    assert _keys(s3, "repo") == ["repo", "repo"]
     # Path-style addressing, as an endpoint asks for: the bucket is in the
     # path of every request.
     assert all(line.split()[1].startswith(f"/{BUCKET}/") for line in s3.requests), s3.requests
@@ -183,6 +181,73 @@ def test_first_open_downloads_the_snapshot_once(
     s3.reads.clear()
     xr.open_datatree(_session_store(s3, branch="main"), engine="rustytree", **open_kwargs).load()
     assert _keys(s3, "snapshots") == [f"snapshots/{repo.main}"] * 2
+
+
+@pytest.mark.parametrize("keyword", ["branch", "tag", "snapshot_id"])
+def test_first_open_reads_the_repository_file_once(s3: S3Stub, repo: Repo, keyword: str) -> None:
+    """One `repo` request answers the format version, the stored
+    configuration and the version asked for; icechunk's own
+    ``Repository::open`` and ``readonly_session`` send one each. The other
+    request of the open is for the ref object only a version-1 repository
+    has; then the snapshot, then the manifests icechunk preloads."""
+    version = {"branch": "main", "tag": "v1", "snapshot_id": repo.dev}[keyword]
+    snapshot = {"branch": repo.main, "tag": repo.first, "snapshot_id": repo.dev}[keyword]
+    tree = xr.open_datatree(
+        URL,
+        engine="rustytree",
+        storage_options=s3_options(s3),
+        lazy_indexes=True,
+        **{keyword: version},
+    )
+    sent = [read.key.removeprefix(f"{PREFIX}/") for read in s3.reads]
+    metadata = [key for key in sent if not key.startswith("manifests/")]
+    assert sorted(metadata[:2]) == ["refs/branch.main/ref.json", "repo"]
+    assert metadata[2:] == [f"snapshots/{snapshot}"]
+
+    tree.load()
+    assert _keys(s3, "repo") == ["repo"]
+    assert _keys(s3, "snapshots") == [f"snapshots/{snapshot}"]
+
+
+def test_open_preloads_the_manifests_icechunk_preloads(s3: S3Stub, repo: Repo) -> None:
+    """An open fetches in the background the manifests icechunk's own
+    ``readonly_session`` does: here, of the four coordinates `x`, `y`, `t`
+    and `z`, whose names icechunk's default configuration asks for, and of
+    no other array."""
+
+    def preloaded() -> list[str]:
+        deadline = time.monotonic() + 30
+        while len(_keys(s3, "manifests")) < 4 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return sorted(_keys(s3, "manifests"))
+
+    session = _session_store(s3, branch="main")
+    expected = preloaded()
+    assert len(set(expected)) == 4, expected
+    del session
+
+    s3.reads.clear()
+    xr.open_datatree(
+        URL,
+        engine="rustytree",
+        branch="main",
+        storage_options=s3_options(s3),
+        lazy_indexes=True,
+    )
+    assert preloaded() == expected
+
+
+def test_each_open_of_a_branch_sees_its_tip(s3: S3Stub, repo: Repo) -> None:
+    """The repository file is read once per open, not once per process: an
+    open after a commit returns the new tip."""
+    open_ = lambda: xr.open_datatree(  # noqa: E731
+        URL, engine="rustytree", branch="main", storage_options=s3_options(s3)
+    )
+    assert open_().attrs["scale"] == 2.0
+    _move_main(s3, repo, 5.0)
+    s3.reads.clear()
+    assert open_().attrs["scale"] == 5.0
+    assert _keys(s3, "repo") == ["repo"]
 
 
 def test_plain_url_sends_the_requests_it_sent_before(s3: S3Stub, tmp_path: Path) -> None:
