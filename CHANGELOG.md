@@ -232,12 +232,14 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   knew only type strings such as `<f4`, so the array, and with it the whole
   group, failed to open with `fixedscaleoffset cannot interpret Zarr V2 data
   type as V3 equivalent`. The names and one-letter codes that `numpy.dtype`
-  accepts for the supported types now read as with `engine="zarr"`, except
-  `long` and `ulong`, whose size depends on the platform, and a letter with a
-  byte order (`>h`): these still fail to open. A filter that names a type it
-  does not support here (`float16`, `bool`, `complex64`, `complex128`) no
-  longer keeps the group from opening: only a read of that array fails, as it
-  did with the type string.
+  accepts for the types this filter supports now read as their type strings
+  do. Still refused at open are `long` and `ulong`, also as `l` and `L` (their
+  size depends on the platform; `l` is what `np.dtype("int64").char` gives on
+  Linux), a letter with a byte order (`>h`), and a type string padded with
+  zeros (`i04`). A filter that names a type it does not support here
+  (`float16`, `bool`, `complex64`, `complex128`, or an alias such as `half`)
+  no longer keeps the group from opening: only a read of that array fails, as
+  it did with the type string.
 - A float array whose `numcodecs.fixedscaleoffset` filter comes before a
   sharding codec reads the values `engine="zarr"` reads ([#300], #284). An
   inner chunk that zarr-python left out, because its stored values equal the

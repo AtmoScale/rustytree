@@ -53,17 +53,10 @@ pub(crate) fn register() {
 /// [`NativeFixedScaleOffset`], or zarrs's codec for a dtype that
 /// [`numpy_type`] does not know, which zarrs refuses.
 fn create(metadata: &MetadataV3) -> Result<Codec, PluginCreateError> {
-    let written: FixedScaleOffsetCodecConfigurationNumcodecsF64 =
+    let mut configuration: FixedScaleOffsetCodecConfigurationNumcodecsF64 =
         metadata.to_typed_configuration()?;
-    let configuration = FixedScaleOffsetCodecConfigurationNumcodecsF64 {
-        dtype: type_string(&written.dtype).to_owned(),
-        astype: written
-            .astype
-            .as_deref()
-            .map(type_string)
-            .map(str::to_owned),
-        ..written
-    };
+    configuration.dtype = type_string(&configuration.dtype).to_string();
+    configuration.astype = configuration.astype.map(|x| type_string(&x).to_string());
     let (offset, scale) = (configuration.offset, configuration.scale);
     let decoded = numpy_type(&configuration.dtype);
     let zarrs = FixedScaleOffsetCodec::new_with_configuration(&configuration.into())?;
@@ -85,9 +78,10 @@ fn create(metadata: &MetadataV3) -> Result<Codec, PluginCreateError> {
 /// A name, or `=`, means the native byte order: the result then has none. `<`
 /// and `>` are kept, but for a one-byte type, which has no order. Any other
 /// string is returned as it is, for zarrs to refuse if it does not know it.
-/// Among those are spellings `NumPy` accepts: `long`, `ulong` and their
-/// letters, whose size depends on the platform, and a letter with a byte order
-/// (`>h`). `int` and `uint` have 64 bits, as in `NumPy` 2.
+/// Among those are spellings `NumPy` accepts: `long` and `ulong`, also as `l`
+/// and `L`, whose size depends on the platform (`l` is the `char` of an `int64`
+/// on Linux), a letter with a byte order (`>h`), and a type string padded with
+/// zeros (`i04`). `int` and `uint` have 64 bits, as in `NumPy` 2.
 fn type_string(dtype: &str) -> &str {
     match dtype {
         "int8" | "byte" | "b" | "<i1" | ">i1" => "i1",
@@ -102,10 +96,10 @@ fn type_string(dtype: &str) -> &str {
         "float64" | "double" | "float" | "d" => "f8",
         // zarrs does not have this filter for these. By type string, as here,
         // only a read of the array fails, not the open of its group.
-        "bool" => "b1",
-        "float16" => "f2",
-        "complex64" => "c8",
-        "complex128" => "c16",
+        "bool" | "bool_" | "?" | "<b1" | ">b1" => "b1",
+        "float16" | "half" | "e" => "f2",
+        "complex64" | "csingle" | "F" => "c8",
+        "complex128" | "cdouble" | "complex" | "D" => "c16",
         _ => dtype.strip_prefix(['=', '|']).unwrap_or(dtype),
     }
 }
@@ -497,10 +491,22 @@ mod tests {
             }
             assert!(numpy_type(expected).is_some(), "{expected}");
         }
+        // Types zarrs does not have this filter for.
+        for (expected, spellings) in [
+            ("b1", "bool bool_ ? b1 =b1 |b1 <b1 >b1"),
+            ("f2", "float16 half e f2 =f2"),
+            ("c8", "complex64 csingle F c8 =c8"),
+            ("c16", "complex128 cdouble complex D c16 =c16"),
+        ] {
+            for spelling in spellings.split(' ') {
+                assert_eq!(type_string(spelling), expected, "{spelling}");
+            }
+            assert!(numpy_type(expected).is_none(), "{expected}");
+        }
         // With a byte order that says something, or unknown: as it is.
         for kept in [
-            "<i2", ">i2", "<u8", ">u8", "<f4", ">f4", ">f8", "long", "L", ">h", "<int16", "Int16",
-            "",
+            "<i2", ">i2", "<u8", ">u8", "<f4", ">f4", ">f8", "long", "ulong", "l", "L", ">h",
+            "i04", "<int16", "Int16", "",
         ] {
             assert_eq!(type_string(kept), kept);
         }

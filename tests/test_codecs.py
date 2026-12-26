@@ -235,8 +235,17 @@ def test_fixedscaleoffset_reads_every_stored_type(tmp_path: Path, astype: str) -
 
 
 @pytest.mark.parametrize("layout", _LAYOUTS)
-@pytest.mark.parametrize("astype", ["int16", "<i2", "float32", None])
-@pytest.mark.parametrize("left_out", [False, True], ids=["type_string", "left_out"])
+@pytest.mark.parametrize(
+    ("left_out", "astype"),
+    [
+        (False, "int16"),
+        (False, "float32"),
+        (True, "int16"),
+        (True, "<i2"),
+        (True, "float32"),
+        (True, None),
+    ],
+)
 @pytest.mark.parametrize("dtype", ["<f4", "<f8", "<i4"])
 def test_fixedscaleoffset_dtype_names(
     tmp_path: Path, dtype: str, left_out: bool, astype: str | None, layout: str
@@ -294,7 +303,10 @@ def test_fixedscaleoffset_reads_every_spelling(tmp_path: Path, spelling: str) ->
     _assert_equal_reads(actual, expected)
 
 
-@pytest.mark.parametrize("astype", ["float16", "<f2", "bool", "|b1", "complex64", "complex128"])
+@pytest.mark.parametrize(
+    "astype",
+    ["float16", "half", "<f2", "bool", "?", "|b1", "complex64", "F", "complex128", "complex"],
+)
 def test_fixedscaleoffset_refuses_a_read_of_other_types(tmp_path: Path, astype: str) -> None:
     """zarrs has no such filter for them. The group still opens."""
     values = np.arange(80, dtype="<f4")
@@ -305,11 +317,24 @@ def test_fixedscaleoffset_refuses_a_read_of_other_types(tmp_path: Path, astype: 
         _ = actual.values
 
 
-@pytest.mark.parametrize("astype", ["long", ">h", "datetime64[ns]"])
+@pytest.mark.parametrize("astype", ["long", "l", "L", ">h", "i04", "datetime64[ns]"])
 def test_fixedscaleoffset_refuses_to_open_other_spellings(tmp_path: Path, astype: str) -> None:
     values = np.arange(80, dtype="<f4")
     with pytest.raises(RuntimeError, match="open array /v: fixedscaleoffset cannot interpret"):
         _filtered(tmp_path / "s.zarr", values, offset=0, scale=1, astype=astype, layout="chunked")
+
+
+@pytest.mark.parametrize("dtype", [">f4", ">i2"])
+def test_fixedscaleoffset_big_endian_without_astype(tmp_path: Path, dtype: str) -> None:
+    """The values that were written. Not compared with ``engine="zarr"``, which
+    does not read them back: zarr-python 3.5.0 with numcodecs 0.18.0 decodes the
+    stored values to native order and then views them as big-endian, so that 20
+    stored as ``>i2`` reads 5120."""
+    values = np.arange(20, 100, dtype=dtype)
+    actual, _ = _filtered(
+        tmp_path / "s.zarr", values, offset=0, scale=1, astype=None, layout="chunked"
+    )
+    np.testing.assert_array_equal(actual.values, values)
 
 
 @pytest.mark.parametrize("stored", ["<f4", "<f8"])
