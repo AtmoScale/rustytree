@@ -17,6 +17,7 @@ compiled by ``zarrs``; ``numcodecs.zlib`` requires the feature enabled in
 
 from __future__ import annotations
 
+import json
 import pickle
 import platform
 from itertools import pairwise
@@ -576,29 +577,34 @@ def test_fixedscaleoffset_chain_before_shards_within_shards(tmp_path: Path, dtyp
 @pytest.mark.parametrize(
     "other",
     [
-        _numcodecs.AsType(encode_dtype="<i2", decode_dtype="<f4"),
-        _numcodecs.Delta(dtype="<f4", astype="<i2"),
-        _numcodecs.Quantize(digits=2, dtype="<f4"),
-        _numcodecs.BitRound(keepbits=3),
-        ScaleOffset(offset=1),
+        _numcodecs.AsType(encode_dtype="<i2", decode_dtype="<f4").to_dict(),
+        _numcodecs.Delta(dtype="<f4", astype="<i2").to_dict(),
+        _numcodecs.Quantize(digits=2, dtype="<f4").to_dict(),
+        _numcodecs.BitRound(keepbits=3).to_dict(),
+        ScaleOffset(offset=1).to_dict(),
+        # zarr-python needs another package, cast-value-rs, to make this one.
+        {"name": "cast_value", "configuration": {"data_type": "int16"}},
     ],
-    ids=lambda codec: codec.to_dict()["name"],
+    ids=lambda codec: codec["name"],
 )
-def test_fixedscaleoffset_chain_with_an_unsupported_filter(tmp_path: Path, other: object) -> None:
+def test_fixedscaleoffset_chain_with_an_unsupported_filter(tmp_path: Path, other: dict) -> None:
     """zarrs is built without these filters: the open fails and names the one.
-    ``scale_offset`` changes the fill value for the filters after it, which
-    rustytree does not account for."""
-    zarr.create_group(store=str(tmp_path / "s.zarr"), zarr_format=3).create_array(
+    ``scale_offset`` and ``cast_value`` change the fill value for the filters
+    after them, which rustytree does not account for."""
+    path = tmp_path / "s.zarr"
+    zarr.create_group(store=str(path), zarr_format=3).create_array(
         "v",
         shape=(80,),
         dtype="<i4",
-        filters=[_numcodecs.FixedScaleOffset(offset=0, scale=1, dtype="<i4", astype="<f4"), other],
+        filters=[_numcodecs.FixedScaleOffset(offset=0, scale=1, dtype="<i4", astype="<f4")],
         fill_value=5,
         **_LAYOUTS["before_shards"],
     )
-    name = other.to_dict()["name"]
-    with pytest.raises(RuntimeError, match=f"open array /v: .*{name}"):
-        xr.open_dataset(tmp_path / "s.zarr", engine="rustytree")
+    metadata = json.loads((path / "v/zarr.json").read_text())
+    metadata["codecs"].insert(1, other)
+    (path / "v/zarr.json").write_text(json.dumps(metadata))
+    with pytest.raises(RuntimeError, match=f"open array /v: .*{other['name']}"):
+        xr.open_dataset(path, engine="rustytree")
 
 
 @pytest.mark.parametrize(("offset", "scale"), [(0, 1), (273.15, 0.3), (-0.0, -1e-30), (0, 1e30)])

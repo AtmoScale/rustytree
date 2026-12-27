@@ -517,15 +517,19 @@ mod tests {
         dtype: &str,
         astype: &str,
     ) -> Result<Arc<dyn ArrayToArrayCodecTraits>, PluginCreateError> {
-        let metadata = format!(
-            r#"{{"name": "{NAME}", "configuration":
-                {{"offset": 0, "scale": 0.4, "dtype": "{dtype}", "astype": "{astype}"}}}}"#
-        );
+        let metadata = filter(dtype, astype);
         let metadata: MetadataV3 = serde_json::from_str(&metadata).expect("valid metadata");
         match Codec::from_metadata(&metadata)? {
             Codec::ArrayToArray(codec) => Ok(codec),
             other => panic!("not an array to array codec: {other:?}"),
         }
+    }
+
+    fn filter(dtype: &str, astype: &str) -> String {
+        format!(
+            r#"{{"name": "{NAME}", "configuration":
+                {{"offset": 0, "scale": 0.4, "dtype": "{dtype}", "astype": "{astype}"}}}}"#
+        )
     }
 
     /// Every dtype zarrs has this filter for.
@@ -673,13 +677,6 @@ mod tests {
         // Bytes of another size than the dtype's.
         assert_eq!(fill_value_as(F64, F64, &[0; 4]), None);
         assert_eq!(fill_value_as(F64, F32, &[0; 8]), None);
-    }
-
-    fn filter(dtype: &str, astype: &str) -> String {
-        format!(
-            r#"{{"name": "{NAME}", "configuration":
-                {{"offset": 0, "scale": 2.5, "dtype": "{dtype}", "astype": "{astype}"}}}}"#
-        )
     }
 
     /// Codecs of `filters` and then shards of 2 inner chunks of `inner`.
