@@ -32,6 +32,7 @@ import logging
 import os
 import sys
 import threading
+import time
 import warnings
 from collections.abc import Collection, Hashable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -82,6 +83,26 @@ _DecodeTimedelta = bool | CFTimedeltaCoder | Mapping[str, bool | CFTimedeltaCode
 _CODEC_ENCODING_CACHE: dict[str, dict[str, Any] | None] = {}
 _CODEC_ENCODING_CACHE_SIZE = 256
 
+#: Whether zarr-python was looked for and is not installed: set by
+#: `_import_zarr`, so that later opens start no thread for it.
+_ZARR_IS_MISSING = False
+
+#: Seconds between the two attempts of `_import_zarr`: longer than what is
+#: usually left of another thread's import of zarr-python (10 to 15 ms where
+#: measured).
+_ZARR_IMPORT_PAUSE = 0.05
+
+
+class _ZarrImportFailed(Exception):
+    """zarr-python is there but its import failed (`_zarr_codec_encoding`).
+    The next open tries again, so nothing is cached."""
+
+
+def _is_zarr_missing(exc: Exception) -> bool:
+    """Whether ``exc``, raised by an import of zarr-python, says that
+    zarr-python itself is not installed (not a module it needs)."""
+    return isinstance(exc, ModuleNotFoundError) and exc.name == "zarr"
+
 
 def _zarr_codec_encoding(codec_metadata: str) -> dict[str, Any] | None:
     """The codec keys xarray's zarr backend puts in ``encoding`` for an array
@@ -105,8 +126,13 @@ def _zarr_codec_encoding(codec_metadata: str) -> dict[str, Any] | None:
     ``shards`` for one, #204). For an array on any other grid ``shards`` is
     then the placeholder's; `_RustyDataStore.get_variables` replaces it.
 
+    The import can fail although zarr-python is installed: while another
+    thread imports one of its submodules, either thread can meet a partially
+    initialised module (``ImportError``, ``KeyError``). That raises
+    `_ZarrImportFailed`, which `_codec_encoding` does not cache.
+
     The only use of zarr-python classes outside its public API is here. None
-    when zarr-python is not importable, and when the parse or a property
+    when zarr-python is not installed, and when the parse or a property
     raises one of the errors an unknown codec (``UnknownCodecError`` is a
     ``ValueError``; older zarr-python raised ``KeyError``), an unsupported
     chunk grid (``NotImplementedError``) or a
@@ -120,8 +146,10 @@ def _zarr_codec_encoding(codec_metadata: str) -> dict[str, Any] | None:
         from zarr.core.array import AsyncArray
         from zarr.core.metadata.v3 import ArrayV3Metadata
         from zarr.storage import MemoryStore, StorePath
-    except ImportError:
-        return None
+    except (ImportError, KeyError) as exc:
+        if _is_zarr_missing(exc):
+            return None
+        raise _ZarrImportFailed from exc
     document = json.loads(codec_metadata)
     try:
         metadata = ArrayV3Metadata.from_dict(document)
@@ -163,14 +191,19 @@ def _compact_chunk_sizes(
 def _codec_encoding(codec_metadata: str | None) -> dict[str, Any] | None:
     """`_zarr_codec_encoding` of ``codec_metadata``, made once per process for
     each codec setup (see `_CODEC_ENCODING_CACHE`). None for None (Zarr v2
-    metadata, which the walk refuses anyway)."""
+    metadata, which the walk refuses anyway), and, for this open only, where
+    the import of zarr-python failed (`_ZarrImportFailed`)."""
     if codec_metadata is None:
         return None
     try:
         return _CODEC_ENCODING_CACHE[codec_metadata]
     except KeyError:
         pass
-    encoding = _zarr_codec_encoding(codec_metadata)
+    try:
+        encoding = _zarr_codec_encoding(codec_metadata)
+    except _ZarrImportFailed:
+        logger.debug("importing zarr failed: no codec keys in encoding", exc_info=True)
+        return None
     if len(_CODEC_ENCODING_CACHE) >= _CODEC_ENCODING_CACHE_SIZE:
         _CODEC_ENCODING_CACHE.clear()
     _CODEC_ENCODING_CACHE[codec_metadata] = encoding
@@ -641,12 +674,28 @@ def _rust_source_and_options(
 
 
 def _import_zarr() -> None:
-    """Import zarr-python; an error is left for `_zarr_codec_encoding`, whose
-    own import of it, on the opening thread, meets the same one."""
-    try:
-        importlib.import_module("zarr")
-    except Exception:
-        logger.debug("importing zarr during the walk failed", exc_info=True)
+    """Import zarr-python, in the thread of `_zarr_imported_meanwhile`.
+
+    A failed import is tried once more after `_ZARR_IMPORT_PAUSE`: another
+    thread that is importing a zarr-python submodule makes it fail until that
+    import ends (`_zarr_codec_encoding`). An error is left for
+    `_zarr_codec_encoding`, whose own import, on the opening thread, tries
+    again. A missing module is not looked for twice, and that zarr-python
+    itself is not installed is remembered (`_ZARR_IS_MISSING`).
+    """
+    global _ZARR_IS_MISSING
+    for pause in (_ZARR_IMPORT_PAUSE, None):
+        try:
+            importlib.import_module("zarr")
+            return
+        except Exception as exc:
+            if _is_zarr_missing(exc):
+                _ZARR_IS_MISSING = True
+                return
+            logger.debug("importing zarr during the walk failed", exc_info=True)
+            if pause is None or isinstance(exc, ModuleNotFoundError):
+                return
+            time.sleep(pause)
 
 
 def _inside_an_import() -> bool:
@@ -668,17 +717,18 @@ def _zarr_imported_meanwhile() -> Iterator[None]:
     (`_zarr_codec_encoding`), an import of about 0.1 s. The walk releases the
     GIL and mostly waits for the store, so the import fits in that wait
     (#307). The thread is joined before this returns or raises: none outlives
-    the open.
+    the open, unless a ``KeyboardInterrupt`` stops the join; the thread then
+    ends with the import.
 
-    No thread is started when zarr-python is imported already or known to be
-    missing (its entry in ``sys.modules`` is None), nor inside a module's
-    import: the caller then holds that module's import lock, and joining a
+    No thread is started when zarr-python is imported already or being
+    imported (it has an entry in ``sys.modules``), when an earlier open found
+    it is not installed (`_ZARR_IS_MISSING`), nor inside a module's import: the caller then holds that module's import lock, and joining a
     thread that came to need the same module would never end. The import
     then happens where it is needed, as it does when a thread cannot be
     started (at interpreter shutdown, or at the system's thread limit).
     """
     thread = None
-    if "zarr" not in sys.modules and not _inside_an_import():
+    if not _ZARR_IS_MISSING and "zarr" not in sys.modules and not _inside_an_import():
         thread = threading.Thread(target=_import_zarr, name="rustytree-import-zarr")
         try:
             thread.start()

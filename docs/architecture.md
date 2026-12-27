@@ -1324,9 +1324,11 @@ store does.
   the Rust walk runs with the GIL released, and joins it before going on
   (`_zarr_imported_meanwhile`, #307); an open inside a module's import
   imports it on its own thread, since joining a thread while holding an
-  import lock can deadlock. Where zarr-python is not importable, or raises one of the errors
-  an unknown codec, an unsupported chunk grid or a changed API raises, the
-  keys are left out (`docs/usage/times.md`, *Encoding*);
+  import lock can deadlock. An import that fails although zarr-python is
+  installed (another thread importing one of its submodules can cause that)
+  is tried again, and never cached as "no codec keys". Where zarr-python is
+  not installed, or raises one of the errors an unknown codec, an
+  unsupported chunk grid or a changed API raises, the keys are left out (`docs/usage/times.md`, *Encoding*);
   `test_ordinary_codecs_are_described` fails if that happens for an
   ordinary codec setup.
 - `read_subset(ranges, steps=None, *, positions=None, points=None)` where `ranges =

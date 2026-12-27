@@ -116,8 +116,8 @@ except Exception as exc:
 
 
 def test_error_of_the_zarr_import_reaches_the_caller(store: Path, tmp_path: Path) -> None:
-    """An error other than ``ImportError`` is raised by the open, as when the
-    import ran on the opening thread only."""
+    """An error that is not an import error is raised by the open, once the
+    thread has tried twice and the opening thread once."""
     code = """
 import xarray as xr
 from rustytree import RustytreeBackendEntrypoint
@@ -132,8 +132,84 @@ except RuntimeError as exc:
 """
     result = _run(code, store, tmp_path)
     assert result["error"] == "broken zarr"
-    assert result["finds"] == [THREAD, "MainThread"]
+    assert result["finds"] == [THREAD, THREAD, "MainThread"]
     assert result["threads"] == ["MainThread"]
+
+
+def test_missing_zarr_is_looked_for_in_one_thread(store: Path, tmp_path: Path) -> None:
+    """Without zarr-python the opens work, without the codec keys, and only
+    the first starts a thread."""
+    code = """
+import xarray as xr
+from rustytree import RustytreeBackendEntrypoint
+
+def on_find():
+    raise ModuleNotFoundError("No module named 'zarr'", name="zarr")
+
+described = [
+    "compressors" in xr.open_dataset(store, engine=RustytreeBackendEntrypoint)["v"].encoding
+    for _ in range(3)
+]
+report(described=described)
+"""
+    result = _run(code, store, tmp_path)
+    assert result["described"] == [False] * 3
+    assert result["finds"] == [THREAD, "MainThread"]
+
+
+@pytest.mark.parametrize("error", ["ImportError", "KeyError"])
+@pytest.mark.parametrize(
+    ("failures", "described"),
+    [(1, [True, True]), (2, [True, True]), (3, [False, True])],
+    ids=["thread", "opening-thread", "next-open"],
+)
+def test_failed_zarr_import_is_tried_again(
+    store: Path, tmp_path: Path, error: str, failures: int, described: list[bool]
+) -> None:
+    """An import that fails for a moment, as when another thread imports a
+    zarr-python submodule, does not cost the process its codec keys: the thread
+    tries twice, then the opening thread, then the next open."""
+    code = f"""
+import xarray as xr
+from rustytree import RustytreeBackendEntrypoint
+
+def on_find():
+    if len(finds) <= {failures}:
+        raise {error}("partially initialized module 'zarr'")
+
+described = [
+    "compressors" in xr.open_dataset(store, engine=RustytreeBackendEntrypoint)["v"].encoding
+    for _ in range(2)
+]
+report(described=described)
+"""
+    result = _run(code, store, tmp_path)
+    assert result["described"] == described
+
+
+def test_zarr_import_overlaps_the_walk(store: Path, tmp_path: Path) -> None:
+    """The import and the call of the Rust core each wait for the other to
+    begin, so neither can come first and finish."""
+    code = """
+from rustytree.backend import _rust_open_or_explain
+
+importing, walking = threading.Event(), threading.Event()
+import_met_walk = []
+
+def on_find():
+    importing.set()
+    import_met_walk.append(walking.wait(5))
+
+def rust_open(source):
+    walking.set()
+    return importing.wait(5)
+
+walk_met_import = _rust_open_or_explain(rust_open, store)
+report(walk_met_import=walk_met_import, import_met_walk=import_met_walk)
+"""
+    result = _run(code, store, tmp_path)
+    assert result["walk_met_import"] is True
+    assert result["import_met_walk"] == [True]
 
 
 def test_first_opens_at_once(store: Path, tmp_path: Path) -> None:
