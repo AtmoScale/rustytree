@@ -1455,14 +1455,21 @@ store does.
   covering range holds a selected position and the same chunks are fetched
   as for the covering range.
 
-  *`numcodecs.fixedscaleoffset`* (#281, #284, #285, #302). An array with this
-  filter is decoded by `src/fixed_scale_offset.rs`, a codec that rustytree
+  *`numcodecs.fixedscaleoffset`* (#281, #284, #285, #301, #302). An array with
+  this filter is decoded by `src/fixed_scale_offset.rs`, a codec that rustytree
   registers at import and that zarrs then prefers to its own; encoding stays
   zarrs's. It differs from zarrs 0.23.15 in three ways. For an integer dtype
   numcodecs truncates `stored / scale + offset`, where zarrs rounds it.
   zarr-python does not apply the filter to the fill value, where zarrs does:
   with the filter before a sharding codec, an inner chunk that was left out is
-  decoded from the fill value, converted to the stored type. And zarrs appends
+  decoded from the fill value, converted to the stored type. With several
+  filters in a chain that is one conversion, of the array's own fill value to
+  the last stored type (#301): zarrs hands each filter what the one before it
+  made of the fill value, so `with_fill_value` gives every filter of a sharded
+  array the array's fill value when the array is made from its metadata. An
+  array with a filter that zarrs is built without (`astype`, `delta`,
+  `quantize` and `bitround` of numcodecs, `scale_offset`) fails to open, and its
+  group with it, alone or in a chain. And zarrs appends
   the decoded elements to a `Vec` one at a time, which is not vectorized. The
   filter's `dtype` and `astype` may also be spelled as names (#302): zarr-python
   writes `float32` where `dtype` was left out, and zarrs knows only type
@@ -1488,11 +1495,8 @@ store does.
   way, which gives what zarr-python reads for an unsigned stored type (300 is
   44 as `uint8`) and for a float one (1e300 is infinity as `float32`). For a
   signed one (NaN, or 300 for `int8`) zarr-python fails to read an inner chunk
-  that was left out, and rustytree reads it from the converted value; with one
-  filter, zarr-python never leaves out such a chunk. All this is for one
-  filter: a chain of several before a sharding codec is not covered, see #301.
-  There an inner chunk that was left out reads wrong where a stored type
-  between two filters cannot hold the fill value.
+  that was left out, and rustytree reads it from the converted value;
+  zarr-python itself never leaves out such a chunk.
 
   *`transpose`* (#288). `src/transpose.rs` is registered in the same way and
   replaces zarrs's decode of a fixed-size dtype. zarrs 0.23.15 copies a chunk
