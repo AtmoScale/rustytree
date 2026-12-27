@@ -142,6 +142,19 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   tip of a branch. A session (`session.store`) opens as before. A version-1
   repository has no `repo` file: it opens through icechunk's own calls, and
   now costs one more round trip.
+- A second open of an icechunk repository from its `s3://` URL with
+  `"anon": True`, in the same process, reuses the connections and what the
+  first open read ([#316], #289). It sends one small request, which asks
+  whether the repository changed, instead of connecting and downloading the
+  repository file, the snapshot and the preloaded manifests again (3.2 MB on
+  KLOT). Median of 12 fresh processes, release build, `lazy_indexes=True`,
+  `s3://nexrad-arco/KLOT` from a laptop: 0.41 s instead of 0.68 s.
+  - An open after a commit still returns the new tip of the branch.
+  - Opens with environment credentials or static keys reuse nothing, as before.
+  - Up to 8 repositories are kept. `rustytree.clear_session_cache()` drops
+    them and `RUSTYTREE_NO_SESSION_CACHE` turns this off.
+  - Every first open sends one request less (the one for a version-1 ref
+    object). Finding that a repository is not there takes one round trip more.
 - The `ValueError` for a `storage_options` value that is not a boolean no
   longer quotes the value ([#293], #289).
 - The links in the README, the docs, the package metadata, the xarray engine
@@ -3617,3 +3630,4 @@ below.
 [#312]: https://github.com/AtmoScale/rustytree/pull/312
 [#315]: https://github.com/AtmoScale/rustytree/pull/315
 [#313]: https://github.com/AtmoScale/rustytree/pull/313
+[#316]: https://github.com/AtmoScale/rustytree/pull/316

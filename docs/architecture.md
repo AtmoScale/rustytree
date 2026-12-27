@@ -73,9 +73,9 @@ find out what it holds.
 `open_session` (`src/icechunk_store.rs`) returns the session that icechunk's
 own `Repository::open` and `readonly_session` return, and starts the same
 manifest preload. Those two calls each download the `repo` object, one after
-the other. `open_session` downloads it once, with
-`Repository::fetch_spec_version`, and builds the session from icechunk's
-public parts (`RepoInfo`, `RepositoryConfig`, `AssetManager`,
+the other. `open_session` downloads it once, with icechunk's public
+`fetch_repo_info_from_path` (`read_repository`), and builds the session from
+icechunk's public parts (`RepoInfo`, `RepositoryConfig`, `AssetManager`,
 `VirtualChunkResolver`, `Session::create_readonly_session`). A Rust test
 compares the serialized session with icechunk's own: the configuration, the
 storage settings, the limits of the asset manager, the virtual chunk resolver
@@ -84,7 +84,26 @@ and the snapshot id. The preload is not part of those bytes.
 compare its requests with icechunk's, and an icechunk bump compares the code
 by hand ([Bumping icechunk](contributing.md#bumping-icechunk)). A version-1
 repository has no `repo` object: it opens through icechunk's two calls, after
-the request that finds this out, which costs it one more round trip.
+the request that finds this out, which costs it one more round trip. So does
+the `KeyError` for a repository that is not there.
+
+An anonymous `s3://` open keeps what it read as a `LiveRepository` (the
+storage with its HTTP client, the `RepoInfo` and its `ETag`, the configuration
+and the asset manager), and the next one with the same key starts from it. This
+is what an icechunk `Repository` a user keeps does for `readonly_session`: the
+`repo` object is requested again with `If-None-Match`, and a 304 means the
+`RepoInfo` still holds. A changed object replaces the entry and gets a new
+asset manager, on the same client, so the snapshots of a branch that keeps
+moving are not all kept.
+
+- The key is the storage as icechunk serializes it (bucket, prefix, options,
+  kind of credentials) and a hash of the process environment, from which the
+  AWS SDK takes a region, an endpoint or a proxy when it builds a client.
+- Only anonymous opens are kept. With environment credentials the client keeps
+  the keys it resolved, and each open must resolve them again; static keys
+  would be in the key.
+- At most 8 are kept, least recently used dropped first. The switches of the
+  session cache (below) apply, and like it they are not fork-safe.
 
 The four icechunk rows read one snapshot and the two plain rows a store
 another process can rewrite: that is the store's `StoreContents`
@@ -607,7 +626,9 @@ repeats those steps itself (see *Decode plans* and *Lazy indexes*).
   `std::sync::Mutex` that is never held across `Session::from_bytes` or an
   `.await`; a poisoned lock is recovered. `RUSTYTREE_NO_SESSION_CACHE` bypasses
   it and `rustytree.clear_session_cache()` empties it. Like the tokio runtime,
-  cached sessions are not fork-safe.
+  cached sessions are not fork-safe. A second cache of the same kind keeps the
+  repositories of anonymous `s3://` opens (`LIVE_REPOSITORIES`, see
+  `open_session` above); the same two switches apply to it.
 
 ## Open path
 

@@ -430,6 +430,11 @@ class S3Stub(ThreadingHTTPServer):
         #: The access key id that signed each object request, with its key
         #: (`None` for an unsigned request).
         self.signers: list[tuple[str, str | None]] = []
+        #: The keys of the conditional requests (`If-None-Match`) answered
+        #: with a 304 and no body.
+        self.not_modified: list[str] = []
+        #: The client's port, one per connection, of each object request.
+        self.ports: list[int] = []
 
     def put_tree(self, directory: Path, prefix: str) -> None:
         """Upload every file under `directory` with its relative path as the
@@ -474,6 +479,7 @@ class _S3Handler(BaseHTTPRequestHandler):
             return self._list(urllib.parse.parse_qs(raw_query), body)
         requested = self.headers.get("Range")
         self.server.reads.append(S3Read(self.command, key, requested))
+        self.server.ports.append(self.client_address[1])
         signed = _CREDENTIAL.search(self.headers.get("Authorization") or "")
         self.server.signers.append((key, signed.group(1) if signed else None))
         if key in self.server.refused:
@@ -492,6 +498,9 @@ class _S3Handler(BaseHTTPRequestHandler):
             "ETag": f'"{hashlib.md5(data).hexdigest()}"',
             "Last-Modified": self.last_modified,
         }
+        if (self.headers.get("If-None-Match") or "").strip('"') == headers["ETag"].strip('"'):
+            self.server.not_modified.append(key)
+            return self._reply(304, b"", False, headers)
         if requested is None:
             return self._reply(200, data, body, headers)
         match = _RANGE.fullmatch(requested)

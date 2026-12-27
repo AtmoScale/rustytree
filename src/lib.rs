@@ -490,7 +490,8 @@ fn json_to_py<'py>(py: Python<'py>, value: &JsonValue) -> PyResult<Bound<'py, Py
     }
 }
 
-/// Drop every live icechunk session held by the process-wide session cache.
+/// Drop every live icechunk session held by the process-wide session cache,
+/// and every repository kept from an anonymous `s3://` open.
 ///
 /// Opens of `bytes` sources reuse a cached session for equal session bytes (up
 /// to 8, least recently used evicted first). Call this to release them; the

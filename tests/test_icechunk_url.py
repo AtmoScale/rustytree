@@ -21,12 +21,14 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import icechunk
 import numpy as np
 import pytest
+import rustytree
 import xarray as xr
 from conftest import S3_BUCKET as BUCKET
 from conftest import (
@@ -188,9 +190,9 @@ def test_first_open_downloads_the_snapshot_once(
 def test_first_open_reads_the_repository_file_once(s3: S3Stub, repo: Repo, keyword: str) -> None:
     """One `repo` request answers the format version, the stored
     configuration and the version asked for; icechunk's own
-    ``Repository::open`` and ``readonly_session`` send one each. The other
-    request of the open is for the ref object only a version-1 repository
-    has; then the snapshot, then the manifests icechunk preloads."""
+    ``Repository::open`` and ``readonly_session`` send one each, and one for
+    the ref object only a version-1 repository has. Then come the snapshot
+    and the manifests icechunk preloads."""
     version = {"branch": "main", "tag": "v1", "snapshot_id": repo.dev}[keyword]
     snapshot = {"branch": repo.main, "tag": repo.first, "snapshot_id": repo.dev}[keyword]
     tree = xr.open_datatree(
@@ -202,8 +204,7 @@ def test_first_open_reads_the_repository_file_once(s3: S3Stub, repo: Repo, keywo
     )
     sent = [read.key.removeprefix(f"{PREFIX}/") for read in s3.reads]
     metadata = [key for key in sent if not key.startswith("manifests/")]
-    assert sorted(metadata[:2]) == ["refs/branch.main/ref.json", "repo"]
-    assert metadata[2:] == [f"snapshots/{snapshot}"]
+    assert metadata == ["repo", f"snapshots/{snapshot}"]
 
     tree.load()
     assert _keys(s3, "repo") == ["repo"]
@@ -280,9 +281,9 @@ def test_open_preloads_the_manifests_icechunk_preloads(
 
 def test_version_1_repository_opens_through_icechunks_own_calls(s3: S3Stub, tmp_path: Path) -> None:
     """A version-1 repository has no `repo` file, which takes one round trip
-    to find out: `repo` and the branch's ref object. Then come the requests
-    of ``Repository::open`` (those two and `config.yaml`, together), the ref
-    object again, from ``readonly_session``, and the snapshot."""
+    to find out. Then come the requests of ``Repository::open`` (`repo`, the
+    branch's ref object and `config.yaml`, together), the ref object again,
+    from ``readonly_session``, and the snapshot."""
     path = tmp_path / "v1"
     repository = icechunk.Repository.create(
         icechunk.local_filesystem_storage(str(path)), spec_version=1
@@ -300,9 +301,9 @@ def test_version_1_repository_opens_through_icechunks_own_calls(s3: S3Stub, tmp_
     sent = [read.key.removeprefix(f"{PREFIX}/") for read in s3.reads]
     metadata = [key for key in sent if not key.startswith("manifests/")]
     ref = "refs/branch.main/ref.json"
-    assert sorted(metadata[:2]) == [ref, "repo"]
-    assert sorted(metadata[2:5]) == ["config.yaml", ref, "repo"]
-    assert metadata[5:] == [ref, f"snapshots/{first}"]
+    assert metadata[0] == "repo"
+    assert sorted(metadata[1:4]) == ["config.yaml", ref, "repo"]
+    assert metadata[4:] == [ref, f"snapshots/{first}"]
 
 
 def test_each_open_of_a_branch_sees_its_tip(s3: S3Stub, repo: Repo) -> None:
@@ -316,6 +317,179 @@ def test_each_open_of_a_branch_sees_its_tip(s3: S3Stub, repo: Repo) -> None:
     s3.reads.clear()
     assert open_().attrs["scale"] == 5.0
     assert _keys(s3, "repo") == ["repo"]
+
+
+# ---- Repeat opens ----------------------------------------------------------
+
+
+def _open(s3: S3Stub, url: str = URL, **kwargs: Any) -> xr.DataTree:
+    """An anonymous open of the tip of `main`, unless `kwargs` say otherwise."""
+    if not kwargs.keys() & {"tag", "snapshot_id"}:
+        kwargs.setdefault("branch", "main")
+    kwargs.setdefault("storage_options", s3_options(s3))
+    return xr.open_datatree(url, engine="rustytree", lazy_indexes=True, **kwargs)
+
+
+def _sent_by(s3: S3Stub, open_: Callable[[], xr.DataTree]) -> tuple[xr.DataTree, list[str]]:
+    """What `open_` returns and the keys it requested, relative to `PREFIX`,
+    its background requests included; ` (304)` marks a `repo` object that was
+    not sent again."""
+    _preloaded(s3, 0)
+    s3.reads.clear()
+    s3.not_modified.clear()
+    tree = open_()
+    _preloaded(s3, 0)
+    sent = [read.key.removeprefix(f"{PREFIX}/") for read in s3.reads]
+    if s3.not_modified:
+        assert s3.not_modified == [f"{PREFIX}/repo"]
+        sent[sent.index("repo")] = "repo (304)"
+    return tree, sent
+
+
+def test_repeat_open_only_asks_whether_the_repository_changed(s3: S3Stub, repo: Repo) -> None:
+    """The second open sends one conditional request, on a connection the
+    first one opened, and returns the same tree: no `repo` body, snapshot or
+    manifest again. As icechunk does for a ``Repository`` the user keeps."""
+    first, sent = _sent_by(s3, lambda: _open(s3))
+    assert sent[:2] == ["repo", f"snapshots/{repo.main}"]
+    assert len(sent) == 6  # and the four coordinate manifests
+    ports = set(s3.ports)
+    s3.ports.clear()
+    for _ in range(2):
+        again, sent = _sent_by(s3, lambda: _open(s3))
+        assert sent == ["repo (304)"]
+        assert set(s3.ports) <= ports
+        for path in first.groups:
+            _assert_same_dataset(
+                again[path].to_dataset(inherit=False),
+                first[path].to_dataset(inherit=False),
+                path,
+            )
+
+
+def test_repeat_open_of_another_version_reads_only_its_snapshot(s3: S3Stub, repo: Repo) -> None:
+    """Tags, snapshot ids and other branches resolve in the `repo` object
+    already read; a version that is not there is still a `KeyError`."""
+    _open(s3)
+    tree, sent = _sent_by(s3, lambda: _open(s3, tag="v1"))
+    assert tree.attrs["scale"] == 1.0
+    assert sent[:2] == ["repo (304)", f"snapshots/{repo.first}"]
+    tree, sent = _sent_by(s3, lambda: _open(s3, snapshot_id=repo.main))
+    assert (tree.attrs["scale"], sent) == (2.0, ["repo (304)"])
+    with pytest.raises(KeyError, match="nope"):
+        _open(s3, branch="nope")
+
+
+def test_repeat_open_sees_a_moved_branch(s3: S3Stub, repo: Repo) -> None:
+    """After a commit the `repo` object is another one: it is sent whole and
+    the open returns the new tip. Handles of the earlier open keep theirs."""
+    before = _open(s3)
+    assert before.attrs["scale"] == 2.0
+    moved = _move_main(s3, repo, 5.0)
+    after, sent = _sent_by(s3, lambda: _open(s3))
+    assert after.attrs["scale"] == 5.0
+    assert sent[:2] == ["repo", f"snapshots/{moved}"]
+    np.testing.assert_array_equal(after["big"].values, 5.0 * _BIG)
+    np.testing.assert_array_equal(before["big"].values, 2.0 * _BIG)
+    again, sent = _sent_by(s3, lambda: _open(s3))
+    assert (again.attrs["scale"], sent) == (5.0, ["repo (304)"])
+
+
+def test_repeat_open_applies_a_changed_stored_configuration(s3: S3Stub, repo: Repo) -> None:
+    """The configuration is in the `repo` object, so a change of it is seen
+    too: here, to preload every manifest instead of the coordinates', as an
+    icechunk session then does."""
+    _open(s3)
+    preload = icechunk.ManifestPreloadConfig(preload_if=_Condition.true())
+    repository = icechunk.Repository.open(
+        icechunk.local_filesystem_storage(str(repo.path)),
+        config=icechunk.RepositoryConfig(manifest=icechunk.ManifestConfig(preload=preload)),
+    )
+    repository.save_config()
+    s3.put_tree(repo.path, PREFIX)
+    s3.reads.clear()
+    session = _session_store(s3, branch="main")
+    expected = _preloaded(s3, 7)
+    assert len(expected) >= 7  # one or more for each array
+    del session
+    _, sent = _sent_by(s3, lambda: _open(s3))
+    assert sent[0] == "repo"
+    assert sorted(key for key in sent if key.startswith("manifests/")) == expected
+
+
+def test_repeat_open_of_a_repository_that_is_gone_is_a_key_error(s3: S3Stub, repo: Repo) -> None:
+    """What an earlier open read does not hide that the repository is gone."""
+    _open(s3)
+    for key in [key for key in s3.objects if key.startswith(f"{PREFIX}/")]:
+        del s3.objects[key]
+    with pytest.raises(KeyError, match="no icechunk repository"):
+        _open(s3)
+
+
+def test_repositories_are_not_shared_across_credentials_or_options(
+    s3: S3Stub, repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only an anonymous open with the same options, in the same environment,
+    reuses what an earlier one read. Opens with static or environment
+    credentials always read `repo` again, signed with their own key."""
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ENVKEYID289")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", SECRET)
+    environment = {"endpoint": s3_endpoint(s3), "allow_http": True, "region": "us-east-1"}
+    static = _static_options(s3)
+    other = {**static, "access_key_id": "OTHERKEYID289"}
+
+    def first_request(options: dict[str, object]) -> tuple[str, str | None]:
+        """The open's request for `repo`, and the key id that signed it."""
+        _preloaded(s3, 0)
+        s3.signers.clear()
+        _, sent = _sent_by(s3, lambda: _open(s3, storage_options=options))
+        (signer,) = {signer for _, signer in s3.signers}
+        return sent[0], signer
+
+    assert first_request(s3_options(s3)) == ("repo", None)
+    for options, signer in [
+        (static, KEY_ID),
+        (static, KEY_ID),
+        (other, "OTHERKEYID289"),
+        (environment, "ENVKEYID289"),
+        (environment, "ENVKEYID289"),
+    ]:
+        assert first_request(options) == ("repo", signer)
+    assert first_request(s3_options(s3)) == ("repo (304)", None)
+    assert first_request({**s3_options(s3), "region": "eu-west-1"}) == ("repo", None)
+    monkeypatch.setenv("AWS_REGION", "eu-west-1")
+    assert first_request(s3_options(s3)) == ("repo", None)
+    assert first_request(s3_options(s3)) == ("repo (304)", None)
+
+
+def test_kept_repositories_can_be_dropped_and_turned_off(
+    s3: S3Stub, repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """By the switches of the session cache."""
+    _open(s3)
+    rustytree.clear_session_cache()
+    _, sent = _sent_by(s3, lambda: _open(s3))
+    assert sent[:2] == ["repo", f"snapshots/{repo.main}"]
+    monkeypatch.setenv("RUSTYTREE_NO_SESSION_CACHE", "1")
+    for _ in range(2):
+        _, sent = _sent_by(s3, lambda: _open(s3))
+        assert sent[:2] == ["repo", f"snapshots/{repo.main}"]
+
+
+def test_only_the_last_eight_repositories_are_kept(s3: S3Stub, repo: Repo) -> None:
+    prefixes = [f"many/{i}" for i in range(9)]
+    for prefix in prefixes:
+        s3.put_tree(repo.path, prefix)
+        _open(s3, f"s3://{BUCKET}/{prefix}")
+    s3.not_modified.clear()
+    _open(s3, f"s3://{BUCKET}/{prefixes[0]}")
+    assert s3.not_modified == []
+    _open(s3, f"s3://{BUCKET}/{prefixes[-1]}")
+    assert s3.not_modified == [f"{prefixes[-1]}/repo"]
+
+
+# ---- Requests of the other kinds of open -----------------------------------
 
 
 def test_plain_url_sends_the_requests_it_sent_before(s3: S3Stub, tmp_path: Path) -> None:

@@ -51,10 +51,17 @@ sessions it builds in a process-wide cache keyed by those exact bytes:
   whichever session is cached under its bytes. Call
   `rustytree.clear_session_cache()` after changing the environment, or set
   `RUSTYTREE_NO_SESSION_CACHE`.
+- An anonymous open of a repository from its `s3://` URL (`"anon": True`) also
+  keeps the repository, with its connections, up to **8** of them. The next
+  open of the same URL and options asks S3 whether the repository changed. If
+  not, that is its only request: no new connection, and no download of the
+  repository file or the snapshot. If it changed, the open reads the new file,
+  so it always returns the current tip of a branch. See
+  [Repeat opens of an `s3://` URL](#repeat-opens-of-an-s3-url).
 - Set the environment variable `RUSTYTREE_NO_SESSION_CACHE` (to any value) to
-  bypass the cache: every open then builds a fresh session.
-- Call `rustytree.clear_session_cache()` to drop every cached session. Arrays
-  already opened keep their own reference to their session.
+  bypass both caches: every open then builds a fresh session.
+- Call `rustytree.clear_session_cache()` to drop every cached session and
+  repository. Arrays already opened keep their own reference to their session.
 
 ```python
 import icechunk
@@ -74,6 +81,24 @@ rustytree.clear_session_cache()                               # next open starts
 Like the tokio runtimes, cached sessions are not fork-safe: a process forked
 after an open must not reuse them (use the `spawn` start-method, see
 [Distributed compute](dask.md#distributed-compute-daskdistributed--coiled)).
+
+### Repeat opens of an `s3://` URL
+
+What an open of an icechunk repository from its URL reuses in the same process:
+
+| Credentials in `storage_options` | Reused by the next open |
+|---|---|
+| `"anon": True` | The connections, the repository file if it did not change, and the snapshots and manifests already read |
+| None (environment) | Nothing: each open resolves the environment again |
+| `access_key_id` and `secret_access_key` | Nothing |
+
+- To reuse the connections with credentials, keep one icechunk `Repository`
+  and pass `repo.readonly_session("main").store` for each open, as above.
+- A kept repository is only for opens with the same options and the same
+  environment variables. A change of an `~/.aws` file is not noticed: call
+  `rustytree.clear_session_cache()` after one that matters to an anonymous
+  open (a region or an endpoint).
+- A repository in icechunk's version-1 format is not kept.
 
 ## Timing an open (`RUSTYTREE_TIMING`)
 
