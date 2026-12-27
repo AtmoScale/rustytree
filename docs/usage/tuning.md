@@ -225,3 +225,31 @@ disk.
 
 The cost is paid once per process, and both forms give the same result (with
 `chunks=`, the names of the Dask arrays differ).
+
+## Faster opens of a large tree
+
+On a tree of hundreds of groups, pass these two keywords together:
+
+```python
+import xarray as xr
+
+tree = xr.open_datatree(
+    "s3://nexrad-arco/KLOT",
+    engine="rustytree",
+    branch="main",
+    storage_options={"region": "us-east-1", "anon": True},
+    lazy_indexes=True,
+    create_default_indexes=False,
+)
+```
+
+- `lazy_indexes=True` (rustytree) opens without reading the dimension coordinates. Each is
+  read when it is first used. On this store, that takes the open from 3.76 s to 1.48 s.
+- `create_default_indexes=False` (xarray) skips a pass that rebuilds the whole tree and,
+  with `lazy_indexes=True`, finds nothing to index. It saves another 0.13 s here. rustytree
+  cannot skip the pass for you: xarray does not hand this keyword to the engine.
+
+Do not pass `create_default_indexes=False` alone: the tree then has no indexes at all, and
+the coordinates are still read. [Lazy indexes](lazy.md#lazy-indexes-lazy_indexestrue) says
+what else changes with these keywords, and
+[Measurements](lazy.md#measurements) how the times were taken.

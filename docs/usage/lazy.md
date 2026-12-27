@@ -399,18 +399,30 @@ labels from a decode of the whole coordinate.
 
 ## Measurements
 
-### Repeat opens with `lazy_indexes=True`, with and without `create_default_indexes=False`
+### First opens with `lazy_indexes=True`, with and without `create_default_indexes=False`
 
-These compare the open in the `lazy_indexes=True, create_default_indexes=False`
-snippet under [Lazy indexes](#lazy-indexes-lazy_indexestrue) with the same open
-without `create_default_indexes=False`.
+A default open of a large tree, the same open with `lazy_indexes=True`, and with both
+keywords (see [Lazy indexes](#lazy-indexes-lazy_indexestrue)):
 
-Measured on 2026-12-01 against `s3://nexrad-arco/KLOT` (185 groups, anonymous, from a
-laptop):
+| Open | KLOT, whole open | KLOT, after the store is read | Local store, whole open |
+| --- | --- | --- | --- |
+| default | 3.76 s (3.34 to 5.50) | 0.37 s | 0.48 s |
+| `lazy_indexes=True` | 1.48 s (1.25 to 1.88) | 0.29 s | 0.37 s |
+| `lazy_indexes=True, create_default_indexes=False` | 1.35 s (1.29 to 1.74) | 0.17 s | 0.22 s |
 
-- Method: fresh processes, 3 with the keyword and 5 without. Each did one first open and
-  three repeat opens of one `session.store`. The figures are medians.
-- A repeat open took 0.399 s with the keyword and 0.535 s without it (build not recorded;
-  network-bound).
+So `create_default_indexes=False` saves 0.13 s on KLOT and 0.15 s on the local store. The
+saving is Python time, which grows with the number of groups and variables, not with the
+distance to the store. On KLOT the whole open varies between runs by more than that, so
+the middle column shows the saving best.
 
-On a local 185-group store with KLOT's layout, in a release build: 0.404 s against 0.525 s.
+Measured on 2026-12-27:
+
+- Method: medians of 11 new processes per row (in brackets, the fastest and the slowest),
+  one open each, a release build, Python 3.12, xarray 2026.12.0. The machine is a Linux
+  laptop (Intel i7-9750H).
+- KLOT is `s3://nexrad-arco/KLOT` (185 groups, 2309 variables), opened anonymously from
+  its URL with `branch="main"`, connection included.
+- The local store is a synthetic icechunk repository on local disk with the same group
+  layout (185 groups, 2905 variables).
+- zarr-python was imported before the clock started. The first open of a process that has
+  not imported it also pays for that import.

@@ -2296,6 +2296,62 @@ def test_descendant_variable_named_like_an_ancestor_index_is_kept(
         assert opens["lazy"]["/"][1] == ["x"]
 
 
+def _state(ds: xr.Dataset) -> dict[str, Any]:
+    """What an open gives for ``ds`` beside its values, taken without a read."""
+    return {
+        "variables": [(k, type(v), v.dims, v.dtype, v.attrs) for k, v in ds.variables.items()],
+        "encodings": {k: v.encoding for k, v in ds.variables.items()},
+        "coords": set(ds.coords),
+        "indexes": {k: (type(v), v.loaded) for k, v in ds.xindexes.items()},
+        "sizes": dict(ds.sizes),
+        "attrs": ds.attrs,
+        "encoding": ds.encoding,
+    }
+
+
+#: How to open every group of a store: each maps to `{path: Dataset}`, for a
+#: tree both as the node holds it and with what it inherits.
+_PASS_OPENS: dict[str, Any] = {
+    "open_datatree": lambda path, **kw: {
+        (node.path, inherit): node.to_dataset(inherit=inherit)
+        for node in xr.open_datatree(path, **kw).subtree
+        for inherit in (False, True)
+    },
+    "open_datatree-group": lambda path, **kw: {
+        (node.path, inherit): node.to_dataset(inherit=inherit)
+        for node in xr.open_datatree(path, group="volume_a", **kw).subtree
+        for inherit in (False, True)
+    },
+    "open_groups": lambda path, **kw: xr.open_groups(path, **kw),
+    "open_dataset": lambda path, **kw: {"/": xr.open_dataset(path, **kw)},
+}
+
+
+@pytest.mark.parametrize("how", list(_PASS_OPENS))
+@pytest.mark.parametrize("store", ["multilevel_zarr_store", "multilevel_icechunk_repo"])
+def test_default_index_pass_changes_nothing_on_a_lazy_open(
+    request: pytest.FixtureRequest, store: str, how: str
+) -> None:
+    # `docs/usage/lazy.md` tells users to pass `create_default_indexes=False`
+    # with `lazy_indexes=True` (#311): the tree must be the same without
+    # xarray's default-index pass, and neither open reads a coordinate.
+    path = str(request.getfixturevalue(store))
+    kwargs: dict[str, Any] = {"engine": "rustytree", "lazy_indexes": True}
+    if store == "multilevel_icechunk_repo":
+        kwargs["branch"] = "main"
+
+    with_pass = _PASS_OPENS[how](path, **kwargs)
+    without = _PASS_OPENS[how](path, create_default_indexes=False, **kwargs)
+
+    assert list(without) == list(with_pass)
+    states = {key: _state(ds) for key, ds in without.items()}
+    assert states == {key: _state(ds) for key, ds in with_pass.items()}
+    # The check is not vacuous: `x` is indexed, and unread.
+    assert (LazyIndex, False) in [i for s in states.values() for i in s["indexes"].values()]
+    for key, ds in without.items():
+        xr.testing.assert_identical(ds, with_pass[key])
+
+
 def _track_reads(monkeypatch: pytest.MonkeyPatch, shape: tuple[int, ...]) -> list[int]:
     """The number of elements of each backend read of an array of ``shape``."""
     from rustytree._array import RustyBackendArray
