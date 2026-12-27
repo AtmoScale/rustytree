@@ -121,6 +121,14 @@ until the list equals the tags of the types it probes (a tag the release
 drops leaves the list too); a new tagged type has to be probed there by hand.
 Add exact names only, never a pattern.
 
+Compare by hand `preload_manifests` in `src/icechunk_store.rs` with the new
+release's private `Repository::preload_manifests` (`src/repository.rs` of the
+crate), which it copies from icechunk 2.5.0, and `open_session` with the new
+`open` (`src/repository/builder.rs`) and `readonly_session`. The Rust test
+`open_session_is_icechunks_own_session` checks only what a serialized session
+holds, and the stub tests of `tests/test_icechunk_url.py` only the manifests a
+few stored preload configurations ask for.
+
 ## Per-PR audit
 
 For any PR touching Rust source or build configuration:

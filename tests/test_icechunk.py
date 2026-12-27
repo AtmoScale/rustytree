@@ -2,8 +2,8 @@
 
 Two input paths exercised here:
   - **Local-fs path string**: rustytree's `_rustytree.open_datatree`
-    detects the on-disk icechunk layout and opens it via
-    `Repository::open` + `readonly_session` itself. Convenience for
+    detects the on-disk icechunk layout and opens it itself, via
+    `open_session` of `src/icechunk_store.rs`. Convenience for
     zero-credential local dev; preserved through the Phase 7 redesign.
   - **`bytes` from `PySession.as_bytes()`**: the cross-extension
     handoff. Users construct an icechunk `Session` in icechunk-python

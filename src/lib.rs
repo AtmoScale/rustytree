@@ -81,9 +81,9 @@ pub(crate) const ICECHUNK_VERSION: &str = icechunk::format::format_constants::IC
 /// `branch`, `tag` and `snapshot_id` (at most one) select the version of
 /// an icechunk repository given as a `str`: the tip of a branch, a tag or
 /// a snapshot. On an `s3://` URL any of them makes the URL an icechunk
-/// repository, opened here with one client (`Repository::open` and
-/// `readonly_session`); without one the URL is a vanilla store. On a
-/// local path they select the version of a detected repository (default:
+/// repository, opened here with one client
+/// (`icechunk_store::open_session`); without one the URL is a vanilla store.
+/// On a local path they select the version of a detected repository (default:
 /// the tip of `main`); on a plain local directory a branch is silently
 /// ignored and the other two are refused. Refused for `bytes` inputs,
 /// `tag` and `snapshot_id` (the session already is one version); a

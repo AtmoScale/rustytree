@@ -65,10 +65,26 @@ find out what it holds.
 | --- | --- |
 | `icechunk.IcechunkStore` (i.e. `session.store`) | `PySession.as_bytes()` → session cache (equal bytes reuse a live session; `Session::from_bytes` on a miss or when bypassed) → `AsyncIcechunkStore` |
 | `icechunk.Session` directly | same path; `session._session.as_bytes()` |
-| Local path to an icechunk repo (auto-detected) | `Repository::open` → `readonly_session` → `AsyncIcechunkStore` |
-| `s3://` URL with `branch=`, `tag=` or `snapshot_id=` | `icechunk::storage::new_s3_storage` → `Repository::open` → `readonly_session` → `AsyncIcechunkStore`: one client, and one asset manager shared by the walk and icechunk's manifest preload, so one snapshot download. Handles carry `Session::as_bytes` of that session, except with static keys (`Pickling::StaticKeys`): those handles carry no `ReopenSpec` and refuse to pickle |
+| Local path to an icechunk repo (auto-detected) | `icechunk::storage::new_local_filesystem_storage` → `open_session` (below) → `AsyncIcechunkStore` |
+| `s3://` URL with `branch=`, `tag=` or `snapshot_id=` | `icechunk::storage::new_s3_storage` → `open_session` (below) → `AsyncIcechunkStore`: one client, one read of the `repo` object, and one asset manager shared by the walk and the manifest preload, so one snapshot download. Handles carry `Session::as_bytes` of that session, except with static keys (`Pickling::StaticKeys`): those handles carry no `ReopenSpec` and refuse to pickle |
 | Local path to a plain Zarr v3 store | `RangedReads` over `LocalFileSystem` wrapped in `LiteralNames` (`zarrs_object_store::AsyncObjectStore` for every read but one of a whole value or of a single byte range) |
 | `s3://` URL to a plain Zarr v3 store | `RangedReads` over `AmazonS3` wrapped in `LiteralKeys` and, under a prefix, `object_store::prefix::PrefixStore` (as above) |
+
+`open_session` (`src/icechunk_store.rs`) returns the session that icechunk's
+own `Repository::open` and `readonly_session` return, and starts the same
+manifest preload. Those two calls each download the `repo` object, one after
+the other. `open_session` downloads it once, with
+`Repository::fetch_spec_version`, and builds the session from icechunk's
+public parts (`RepoInfo`, `RepositoryConfig`, `AssetManager`,
+`VirtualChunkResolver`, `Session::create_readonly_session`). A Rust test
+compares the serialized session with icechunk's own: the configuration, the
+storage settings, the limits of the asset manager, the virtual chunk resolver
+and the snapshot id. The preload is not part of those bytes.
+`preload_manifests` is a copy of icechunk 2.5.0's private function: stub tests
+compare its requests with icechunk's, and an icechunk bump compares the code
+by hand ([Bumping icechunk](contributing.md#bumping-icechunk)). A version-1
+repository has no `repo` object: it opens through icechunk's two calls, after
+the request that finds this out, which costs it one more round trip.
 
 The four icechunk rows read one snapshot and the two plain rows a store
 another process can rewrite: that is the store's `StoreContents`
@@ -310,7 +326,7 @@ rustytree/
 │   ├── runtime.rs            # Shared tokio multi-thread runtime (OnceLock)
 │   ├── logging.rs            # Opt-in stderr logging of icechunk requests (RUSTYTREE_LOG)
 │   ├── store.rs              # filename_or_obj → AsyncReadableListableStorage
-│   ├── icechunk_store.rs     # icechunk dispatch: unwrap Python Session, Repository::open
+│   ├── icechunk_store.rs     # icechunk dispatch: unwrap Python Session, open a repository
 │   ├── url.rs                # Parse `s3://` / path inputs
 │   ├── walk.rs               # Async hierarchy walk + glob prune
 │   ├── node_location.rs      # Reading nodes whose names start with `__`
@@ -626,7 +642,7 @@ _rustytree.open_datatree(source, *, group, branch, tag, snapshot_id,
                     else Session::from_bytes)
      • local path → auto-detect icechunk vs vanilla
      • s3:// URL  → with branch / tag / snapshot_id: icechunk
-                    (Repository::open + readonly_session);
+                    (icechunk_store::open_session);
                     otherwise vanilla S3
 2. walk::walk_recursive(source, root, max_concurrency, recursive,
                          consolidated, ancestors, glob, eager_coords,

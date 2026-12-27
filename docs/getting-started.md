@@ -288,10 +288,9 @@ environment differently (next section).
 ### Icechunk repository on S3, by URL
 
 An `s3://` URL given with `branch=`, `tag=` or `snapshot_id=` is an icechunk
-repository. rustytree opens it itself, with icechunk's own
-`Repository::open` and `readonly_session`, so the Icechunk Python package is
-not imported and the snapshot is downloaded once (through a session it is
-downloaded twice, once by each package).
+repository. rustytree opens it itself, with the icechunk Rust library, so the
+Icechunk Python package is not imported. The repository file and the snapshot
+are each downloaded once (through a session, twice).
 
 ```python
 import xarray as xr

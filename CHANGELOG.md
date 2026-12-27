@@ -17,12 +17,12 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   import of the Icechunk Python package ([#293], #289):
   `xr.open_datatree("s3://bucket/prefix", engine="rustytree", branch="main",
   storage_options={"region": "us-east-1", "anon": True})`. rustytree opens it
-  with icechunk's own `Repository::open` and `readonly_session`, so a first
-  open uses one client and downloads the snapshot once, where a session open
-  uses two and downloads it twice (once in the Python package's preload). It
+  with the icechunk Rust library, so a first open uses one client and
+  downloads the snapshot once, where a session open uses two and downloads it
+  twice (once in the Python package's preload). It
   works with `xr.open_datatree`, `xr.open_groups` and `xr.open_dataset`, with
   and without `group=`, and returns the tree a session open of the same
-  snapshot returns. The repository file `repo` is still read twice.
+  snapshot returns.
   - New keywords `tag` and `snapshot_id`, beside `branch`: at most one of the
     three, also for a local repository path. Two together, or `tag` or
     `snapshot_id` with a session or a plain local store, raise `ValueError`.
@@ -114,6 +114,16 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 - A string or path input no longer imports the Icechunk Python package
   ([#293], #289); only a session does, and that process has imported it
   already.
+- The open of an icechunk repository from its `s3://` URL, or from a local
+  path, reads the repository file `repo` once instead of twice, one after the
+  other ([#305], #289). That saves a first open about 0.27 s where `repo` is
+  1.1 MB and 0.07 s where it is 47 KB: the median time of the second read in
+  the request traces of 12 first opens of each store (release build, fresh
+  processes, anonymous reads of two stores on S3 in `us-east-1` from a laptop
+  on a shared network). Each open still reads `repo`, so it sees the current
+  tip of a branch. A session (`session.store`) opens as before. A version-1
+  repository has no `repo` file: it opens through icechunk's own calls, and
+  now costs one more round trip.
 - The `ValueError` for a `storage_options` value that is not a boolean no
   longer quotes the value ([#293], #289).
 - The links in the README, the docs, the package metadata, the xarray engine
@@ -3545,3 +3555,4 @@ below.
 [#306]: https://github.com/AtmoScale/rustytree/pull/306
 [#300]: https://github.com/AtmoScale/rustytree/pull/300
 [#303]: https://github.com/AtmoScale/rustytree/pull/303
+[#305]: https://github.com/AtmoScale/rustytree/pull/305

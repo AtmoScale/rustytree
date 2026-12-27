@@ -14,9 +14,9 @@
 //!     local-filesystem path. Convenience for zero-credential local dev.
 //!   - [`open_s3_icechunk`]: open an icechunk repository on S3 from its
 //!     bucket and prefix (#289), for an `s3://` URL given with `branch=`,
-//!     `tag=` or `snapshot_id=`. One `Repository::open` and one
-//!     `readonly_session`, so one client, and one snapshot download shared
-//!     by the walk and icechunk's manifest preload.
+//!     `tag=` or `snapshot_id=`. One client, one read of the `repo` object
+//!     (see [`open_session`]), and one snapshot download shared by the walk
+//!     and the manifest preload.
 //!   - [`bundle_from_session_bytes`]: rehydrate a `Session` from msgpack
 //!     bytes produced by `icechunk-python`'s `PySession.as_bytes()`. The
 //!     primary path: users construct the icechunk Session themselves
@@ -36,19 +36,27 @@
 //! a session stays the way to use virtual chunks, a custom repository
 //! configuration or refreshable credentials.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use icechunk::Repository;
-use icechunk::format::{IcechunkFormatErrorKind, SnapshotId};
+use icechunk::asset_manager::AssetManager;
+use icechunk::config::ManifestPreloadCondition;
+use icechunk::format::format_constants::SpecVersionBin;
+use icechunk::format::repo_info::RepoInfo;
+use icechunk::format::snapshot::{NodeData, NodeSnapshot};
+use icechunk::format::{IcechunkFormatErrorKind, IcechunkResult, Path as NodePath, SnapshotId};
 use icechunk::refs::RefErrorKind;
-use icechunk::repository::{RepositoryError, RepositoryErrorKind, VersionInfo};
+use icechunk::repository::{
+    DetectedSpecVersion, RepositoryError, RepositoryErrorKind, VersionInfo,
+};
 use icechunk::session::Session;
 use icechunk::storage::{
-    S3Credentials, S3Options, S3StaticCredentials, StorageErrorKind, new_local_filesystem_storage,
-    new_s3_storage,
+    S3Credentials, S3Options, S3StaticCredentials, Settings, StorageErrorKind,
+    new_local_filesystem_storage, new_s3_storage,
 };
+use icechunk::virtual_chunks::VirtualChunkResolver;
+use icechunk::{Repository, RepositoryConfig};
 use tokio::sync::RwLock;
 use zarrs_icechunk::AsyncIcechunkStore;
 use zarrs_storage::AsyncReadableListableStorage;
@@ -173,13 +181,13 @@ fn version_not_found(version: &VersionInfo, location: &str) -> RustytreeError {
 /// is printed, not its span trace, and every string of `secrets` in it is
 /// replaced, so a credential a server echoes back never reaches the message.
 fn open_error(
-    err: &RepositoryError,
+    kind: &RepositoryErrorKind,
     step: OpenStep,
     location: &str,
     version: &VersionInfo,
     secrets: &[String],
 ) -> RustytreeError {
-    match &err.kind {
+    match kind {
         RepositoryErrorKind::RepositoryDoesntExist => repository_not_found(location),
         // A version-2 repository looks a version up in its `repo` file (a
         // format error when it is not there), a version-1 one looks a branch
@@ -219,23 +227,212 @@ fn redact_secrets(text: &str, secrets: &[String]) -> String {
 }
 
 /// Open `storage` as an icechunk repository and a read-only session on
-/// `version` of it: icechunk's own `Repository::open` and
-/// `readonly_session`, so the session shares the repository's client and
-/// asset manager, and the snapshot the walk lists is the one icechunk's
-/// manifest preload fetches (one download).
+/// `version` of it: the session `Repository::open` and `readonly_session`
+/// give, with the `repo` object of a version-2 repository read once.
+///
+/// icechunk's two calls each download `repo`, one after the other: the first
+/// for the format version and the stored configuration, the second to resolve
+/// `version`. `Repository::fetch_spec_version` hands out the `RepoInfo` it
+/// read, which answers both. A version-1 repository has no `repo` object and
+/// goes through icechunk's own two calls.
 async fn open_session(
     storage: Arc<dyn icechunk::Storage + Send + Sync>,
     version: &VersionInfo,
     location: &str,
     secrets: &[String],
 ) -> Result<Session> {
-    let repo = Repository::open(storage)
-        .execute()
+    let failed =
+        |step, kind: &RepositoryErrorKind| open_error(kind, step, location, version, secrets);
+    let not_opened = |err: RepositoryError| failed(OpenStep::Repository, &err.kind);
+
+    let settings = storage
+        .default_settings()
         .await
-        .map_err(|err| open_error(&err, OpenStep::Repository, location, version, secrets))?;
-    repo.readonly_session(version)
+        .map_err(|err| failed(OpenStep::Repository, &err.kind.into()))?;
+    let detected = Repository::fetch_spec_version(Arc::clone(&storage), Some(settings.clone()))
         .await
-        .map_err(|err| open_error(&err, OpenStep::Session, location, version, secrets))
+        .map_err(not_opened)?;
+    match detected {
+        None => Err(repository_not_found(location)),
+        Some(DetectedSpecVersion::V2Plus {
+            version: spec_version,
+            repo_info,
+            ..
+        }) => {
+            let (config, settings) = stored_config(&repo_info, settings)
+                .map_err(|err| failed(OpenStep::Repository, &err.kind.into()))?;
+            let snapshot_id = resolve_version(&repo_info, version)
+                .map_err(|kind| failed(OpenStep::Session, &kind))?;
+            Ok(session_at(
+                storage,
+                spec_version,
+                config,
+                settings,
+                snapshot_id,
+            ))
+        }
+        Some(DetectedSpecVersion::V1) => Repository::open(storage)
+            .execute()
+            .await
+            .map_err(not_opened)?
+            .readonly_session(version)
+            .await
+            .map_err(|err| failed(OpenStep::Session, &err.kind)),
+    }
+}
+
+/// The configuration `Repository::open` gives a repository when the caller
+/// passes none: the one stored in `repo_info` over icechunk's defaults, with
+/// the stored storage settings, if any, over `settings`, those of the storage.
+/// Returned with the merged storage settings, which it also holds.
+fn stored_config(
+    repo_info: &RepoInfo,
+    settings: Settings,
+) -> IcechunkResult<(RepositoryConfig, Settings)> {
+    let config = match repo_info.config::<RepositoryConfig>()? {
+        Some(stored) => RepositoryConfig::default().merge(stored),
+        None => RepositoryConfig::default(),
+    };
+    let settings = match config.storage.clone() {
+        Some(stored) => settings.merge(stored),
+        None => settings,
+    };
+    let config = RepositoryConfig {
+        storage: Some(settings.clone()),
+        ..config
+    };
+    Ok((config, settings))
+}
+
+/// The snapshot `version` names in `repo_info`, which lists every branch, tag
+/// and snapshot of the repository.
+fn resolve_version(
+    repo_info: &RepoInfo,
+    version: &VersionInfo,
+) -> std::result::Result<SnapshotId, RepositoryErrorKind> {
+    let found = match version {
+        VersionInfo::BranchTipRef(branch) => repo_info.resolve_branch(branch),
+        VersionInfo::TagRef(tag) => repo_info.resolve_tag(tag),
+        VersionInfo::SnapshotId(id) => repo_info.find_snapshot(id).map(|snapshot| snapshot.id),
+        // `VersionInfo` is non-exhaustive; no keyword asks for another kind.
+        other => {
+            return Err(RepositoryErrorKind::Other(format!("cannot open {other:?}")));
+        }
+    };
+    found.map_err(|err| err.kind.into())
+}
+
+/// The read-only session on `snapshot_id` that `Repository::readonly_session`
+/// builds for a repository with `config`, whose storage settings are
+/// `settings`, and no authorized virtual chunk container, its manifest
+/// preload started.
+fn session_at(
+    storage: Arc<dyn icechunk::Storage + Send + Sync>,
+    spec_version: SpecVersionBin,
+    config: RepositoryConfig,
+    settings: Settings,
+    snapshot_id: SnapshotId,
+) -> Session {
+    let asset_manager = Arc::new(AssetManager::new_with_config(
+        Arc::clone(&storage),
+        settings.clone(),
+        spec_version,
+        config.caching(),
+        config.compression().level(),
+        config.max_concurrent_requests(),
+        config.max_concurrent_decodes(),
+    ));
+    let virtual_resolver = Arc::new(VirtualChunkResolver::new(
+        config.virtual_chunk_containers().cloned(),
+        HashMap::new(),
+        settings.clone(),
+    ));
+    preload_manifests(&config, Arc::clone(&asset_manager), snapshot_id.clone());
+    Session::create_readonly_session(
+        config,
+        settings,
+        storage,
+        asset_manager,
+        virtual_resolver,
+        snapshot_id,
+    )
+}
+
+/// Fetch in the background the manifests `config` asks to preload, as
+/// `Repository::readonly_session` does: those of the first
+/// `max_arrays_to_scan` arrays that meet the condition, up to
+/// `max_total_refs` chunk references. By default they are the small manifests
+/// of arrays named like coordinates.
+///
+/// A copy of icechunk 2.5.0's private `Repository::preload_manifests`. The
+/// stub tests of `tests/test_icechunk_url.py` compare its requests with
+/// icechunk's; compare the code by hand on an icechunk bump
+/// (`docs/contributing.md`, "Bumping icechunk").
+///
+/// The snapshot comes from `asset_manager`, which the walk reads it from too:
+/// one download. A fetch that fails is dropped; the read that needs the
+/// manifest fetches it again and reports the error.
+fn preload_manifests(
+    config: &RepositoryConfig,
+    asset_manager: Arc<AssetManager>,
+    snapshot_id: SnapshotId,
+) {
+    let preload = config.manifest().preload().clone();
+    if preload.max_total_refs() == 0
+        || matches!(preload.preload_if(), ManifestPreloadCondition::False)
+    {
+        return;
+    }
+    let condition = preload.preload_if().compile();
+    tokio::spawn(async move {
+        let Ok(snapshot) = asset_manager.fetch_snapshot(&snapshot_id).await else {
+            return;
+        };
+        let arrays = Arc::clone(&snapshot)
+            .iter_arc(&NodePath::root())
+            .filter_map(|node| match node.ok()? {
+                NodeSnapshot {
+                    path,
+                    node_data: NodeData::Array { manifests, .. },
+                    ..
+                } => Some((path, manifests)),
+                _ => None,
+            })
+            .take(preload.max_arrays_to_scan() as usize);
+        let mut chosen = HashSet::new();
+        let mut total_refs = 0_u32;
+        let mut fetches = Vec::new();
+        for (path, manifests) in arrays {
+            for id in manifests.into_iter().map(|manifest| manifest.object_id) {
+                let Ok(Some(info)) = snapshot.manifest_info(&id) else {
+                    continue;
+                };
+                let with_this = total_refs.saturating_add(info.num_chunk_refs);
+                if chosen.contains(&id)
+                    || with_this > preload.max_total_refs()
+                    || !condition.matches(&path, &info)
+                {
+                    continue;
+                }
+                total_refs = with_this;
+                chosen.insert(id.clone());
+                let (asset_manager, path) = (&asset_manager, path.clone());
+                fetches.push(async move {
+                    // The array's path without its leading `/` is how icechunk
+                    // attributes a request to an array.
+                    let array = path.as_str().trim_start_matches('/');
+                    // The manifest stays in the asset manager's cache; it is
+                    // dropped here so that the join does not hold them all
+                    // until the last fetch ends. icechunk logs an error; this
+                    // crate has no direct `tracing` dependency to do so.
+                    let _ = asset_manager
+                        .fetch_manifest(array, &id, info.size_bytes)
+                        .await;
+                });
+            }
+        }
+        futures::future::join_all(fetches).await;
+    });
 }
 
 /// Open an icechunk repository on local filesystem at `path` and produce
@@ -653,6 +850,10 @@ pub(crate) fn clear_session_cache() {
 
 #[cfg(test)]
 mod tests {
+    use icechunk::ObjectStoreConfig;
+    use icechunk::config::{CachingConfig, CompressionConfig};
+    use icechunk::virtual_chunks::VirtualChunkContainer;
+
     use super::*;
     use crate::test_support::{session_bytes_for_new_repo, unique_temp_dir};
 
@@ -700,6 +901,86 @@ mod tests {
                 .expect("open freshly created repository");
             assert!(bundle.session.read().await.read_only());
         });
+    }
+
+    /// `open_session` puts together the session icechunk's own
+    /// `Repository::open` and `readonly_session` give: the serialized
+    /// sessions are equal, for each kind of version, with and without a
+    /// stored configuration. That covers what a session serializes: the
+    /// configuration, the storage and its settings, the limits of the asset
+    /// manager, the virtual chunk resolver and the snapshot id. It does not
+    /// cover the manifest preload, which leaves no trace in the session: the
+    /// stub tests of `tests/test_icechunk_url.py` do.
+    #[test]
+    fn open_session_is_icechunks_own_session() {
+        let stored = RepositoryConfig {
+            caching: Some(CachingConfig {
+                num_chunk_refs: Some(1234),
+                ..CachingConfig::default()
+            }),
+            compression: Some(CompressionConfig {
+                level: Some(7),
+                ..CompressionConfig::default()
+            }),
+            max_concurrent_requests: Some(17),
+            storage: Some(Settings {
+                minimum_size_for_multipart_upload: Some(4321),
+                ..Default::default()
+            }),
+            virtual_chunk_containers: Some(HashMap::from([(
+                "s3://elsewhere/".to_string(),
+                VirtualChunkContainer::new(
+                    "s3://elsewhere/".to_string(),
+                    ObjectStoreConfig::S3(S3Options::default().with_region("eu-west-1")),
+                )
+                .expect("a container"),
+            )])),
+            ..RepositoryConfig::default()
+        };
+        for (config, spec_version) in [
+            (None, SpecVersionBin::V2),
+            (Some(stored), SpecVersionBin::V2),
+            (None, SpecVersionBin::V1),
+        ] {
+            let tmp = unique_temp_dir("icechunk-same-session");
+            crate::runtime::handle().block_on(async {
+                let storage = new_local_filesystem_storage(&tmp)
+                    .await
+                    .expect("create local storage");
+                let created = Repository::create(Arc::clone(&storage)).spec_version(spec_version);
+                match &config {
+                    Some(config) => created.config(config.clone()),
+                    None => created,
+                }
+                .execute()
+                .await
+                .expect("create repository");
+                let repo = Repository::open(Arc::clone(&storage))
+                    .execute()
+                    .await
+                    .expect("open repository");
+                if config.is_some() {
+                    assert_eq!(repo.config().max_concurrent_requests(), 17);
+                }
+                let id = repo.lookup_branch("main").await.expect("main");
+                repo.create_tag("v1", &id).await.expect("create tag");
+                for version in [
+                    main(),
+                    VersionInfo::TagRef("v1".to_string()),
+                    VersionInfo::SnapshotId(id),
+                ] {
+                    let expected = repo.readonly_session(&version).await.expect("session");
+                    let session = open_session(Arc::clone(&storage), &version, "here", &[])
+                        .await
+                        .expect("open session");
+                    assert_eq!(
+                        session.as_bytes().expect("bytes"),
+                        expected.as_bytes().expect("bytes"),
+                        "{version:?}, {spec_version}, {config:?}"
+                    );
+                }
+            });
+        }
     }
 
     fn main() -> VersionInfo {
@@ -893,15 +1174,7 @@ mod tests {
     #[test]
     fn open_error_makes_a_missing_repository_or_version_not_found() {
         let branch = VersionInfo::BranchTipRef("dev".to_string());
-        let error = |kind| {
-            open_error(
-                &RepositoryError::capture(kind),
-                OpenStep::Repository,
-                "s3://b/p",
-                &branch,
-                &[],
-            )
-        };
+        let error = |kind| open_error(&kind, OpenStep::Repository, "s3://b/p", &branch, &[]);
         let err = error(RepositoryErrorKind::RepositoryDoesntExist);
         assert!(
             matches!(&err, RustytreeError::NotFound(m) if m == "no icechunk repository at s3://b/p"),
@@ -917,7 +1190,7 @@ mod tests {
         );
         // Anything else keeps icechunk's text, without the secrets.
         let err = open_error(
-            &RepositoryError::capture(RepositoryErrorKind::Other("denied to AKIA1".to_string())),
+            &RepositoryErrorKind::Other("denied to AKIA1".to_string()),
             OpenStep::Repository,
             "s3://b/p",
             &branch,
@@ -935,23 +1208,19 @@ mod tests {
     /// is a missing object, but only for a snapshot id at the session step.
     #[test]
     fn open_error_makes_a_missing_object_a_missing_snapshot_only() {
-        let missing = || {
-            RepositoryError::capture(RepositoryErrorKind::StorageError(
-                StorageErrorKind::ObjectNotFound,
-            ))
-        };
+        let missing = RepositoryErrorKind::StorageError(StorageErrorKind::ObjectNotFound);
         let id = SnapshotId::random();
         let snapshot = VersionInfo::SnapshotId(id.clone());
-        let err = open_error(&missing(), OpenStep::Session, "s3://b/p", &snapshot, &[]);
+        let err = open_error(&missing, OpenStep::Session, "s3://b/p", &snapshot, &[]);
         assert!(
             matches!(&err, RustytreeError::NotFound(m) if m
                 == &format!("snapshot {id} not found in the icechunk repository at s3://b/p")),
             "{err:?}"
         );
-        let err = open_error(&missing(), OpenStep::Repository, "s3://b/p", &snapshot, &[]);
+        let err = open_error(&missing, OpenStep::Repository, "s3://b/p", &snapshot, &[]);
         assert!(matches!(err, RustytreeError::Other(_)), "{err:?}");
         let branch = VersionInfo::BranchTipRef("main".to_string());
-        let err = open_error(&missing(), OpenStep::Session, "s3://b/p", &branch, &[]);
+        let err = open_error(&missing, OpenStep::Session, "s3://b/p", &branch, &[]);
         assert!(matches!(err, RustytreeError::Other(_)), "{err:?}");
     }
 
