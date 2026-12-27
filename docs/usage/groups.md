@@ -58,7 +58,7 @@ to `open_dataset` raises `NotImplementedError` pointing at
 **Ancestor variables on a `group=` root.** Unlike `engine="zarr"`, an
 `xr.open_datatree` with a literal `group=` merges the variables of the
 group's ancestors onto the new root, unless `include_ancestor_coords=False`.
-It merges the following variables of the ancestors:
+The merged variables are the following:
 
 - their coordinates, as the full tree's
   `tree[group].to_dataset(inherit="all_coords")` has them;
@@ -70,9 +70,9 @@ variable as there. Each name is taken from the nearest group that holds it,
 the new root first, then the closest ancestor, with its status there.
 
 An ancestor variable is left out when it cannot sit beside the variables kept
-so far (the root's own, then closer ancestors'). The variable cannot when
-keeping it would lead to an error, a `UserWarning`, or a variable becoming a
-coordinate on some opens only. It is left out in the following cases:
+so far (the root's own, then closer ancestors'). Sitting beside them means
+that keeping it leads to no error, no `UserWarning`, and no variable becoming
+a coordinate on some opens only. It is left out in the following cases:
 
 - one of its dimensions has another length among the kept variables;
 - it is named like a dimension of the kept variables that it is not on alone,
@@ -161,9 +161,10 @@ and `xr.open_groups` first join the group onto `/` as xarray does, which
 drops a `.` segment. So `open_datatree(group="a/./b")` opens `/a/b` where
 `open_dataset(group="a/./b")` raises, as with `engine="zarr"`.
 
-There is one deliberate difference from `engine="zarr"`. A group made only of separators other
-than `""` and `"/"` (`"\\"`, `"/\\"`, `"\\\\"`) opens the root. On a store with
-consolidated metadata, `engine="zarr"` raises `KeyError` for these groups
+One case of the normalisation differs from `engine="zarr"` on purpose. A group
+made only of separators other than `""` and `"/"` (`"\\"`, `"/\\"`,
+`"\\\\"`) opens the root. On a store with consolidated metadata,
+`engine="zarr"` raises `KeyError` for these groups
 (and for `"//"` in `open_dataset`) through a zarr-python lookup quirk.
 
 As a backslash is a separator, a node whose name holds one cannot be
