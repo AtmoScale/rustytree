@@ -255,9 +255,9 @@ following keys:
 
 The five keys come from zarr-python, which rustytree imports at the first
 open that has an array, unless the process has imported it already (importing
-`icechunk` does). zarr-python parses each distinct
-codec setup once per process, whatever the shape and chunks of the arrays
-that share it. Sharded arrays on a `regular` grid share it only with the same
+`icechunk` does). zarr-python parses each distinct codec setup it can describe
+once per process, whatever the shape and chunks of the arrays that share it.
+Sharded arrays on a `regular` grid share it only with the same
 shard shape. The variables share the resulting objects.
 
 The five keys are left out, with no warning, in the following cases, where
@@ -270,7 +270,7 @@ they cannot be described:
   open has the keys; the next open tries again;
 - zarr-python cannot parse an array's codecs, for example `packbits`, which
   rustytree reads and zarr-python does not know (`engine="zarr"` cannot open
-  such an array at all).
+  such an array at all). Such a setup is tried once more at each open.
 
 The open succeeds and reads work in all these cases. `to_zarr` then writes that
 variable with xarray's defaults, unless you set its `encoding` yourself. A

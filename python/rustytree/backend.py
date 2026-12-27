@@ -32,6 +32,7 @@ import os
 import sys
 import warnings
 from collections.abc import Collection, Hashable, Iterable, Mapping
+from collections.abc import Set as AbstractSet
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
@@ -73,9 +74,9 @@ _DecodeTimedelta = bool | CFTimedeltaCoder | Mapping[str, bool | CFTimedeltaCode
 #: The codec keys `_zarr_codec_encoding` gave for each codec setup, by the
 #: string `ZarrsArrayHandle.codec_metadata` returns for it. A setup that could
 #: not be described is not kept, so the next open tries it again. Process-wide;
-#: emptied when it reaches `_CODEC_ENCODING_CACHE_SIZE` entries. The values are immutable (zarr-python
-#: codecs are frozen dataclasses, the rest tuples and numpy scalars), so every
-#: variable with that setup shares them.
+#: emptied when it reaches `_CODEC_ENCODING_CACHE_SIZE` entries. The values are
+#: immutable (zarr-python codecs are frozen dataclasses, the rest tuples and
+#: numpy scalars), so every variable with that setup shares them.
 _CODEC_ENCODING_CACHE: dict[str, dict[str, Any]] = {}
 _CODEC_ENCODING_CACHE_SIZE = 256
 
@@ -109,12 +110,17 @@ def _zarr_is_importable() -> bool:
     return True
 
 
-def _has_codec_keys(tree: Mapping[str, Any]) -> bool:
-    """Whether the variables of ``tree`` (the walk's ``{path: NodeData}``) get
-    the codec keys of ``encoding``: decided once for the whole open
+def _new_failed_codecs(tree: Mapping[str, Any]) -> set[str] | None:
+    """An empty set in which one open remembers the codec setups zarr-python
+    could not describe (`_codec_encoding`), or None if its variables get no
+    codec keys of ``encoding`` at all.
+
+    Decided once for the whole open, from the walk's ``{path: NodeData}``
     (`_zarr_is_importable`), without importing zarr-python for a tree that has
     no array."""
-    return any(node["vars"] for node in tree.values()) and _zarr_is_importable()
+    if any(node["vars"] for node in tree.values()) and _zarr_is_importable():
+        return set()
+    return None
 
 
 def _zarr_codec_encoding(codec_metadata: str) -> dict[str, Any] | None:
@@ -194,25 +200,30 @@ def _compact_chunk_sizes(
     return tuple(compacted)
 
 
-def _codec_encoding(codec_metadata: str | None) -> dict[str, Any] | None:
+def _codec_encoding(
+    codec_metadata: str | None, failed: AbstractSet[str] = frozenset()
+) -> dict[str, Any] | None:
     """`_zarr_codec_encoding` of ``codec_metadata``, made once per process for
     each codec setup (see `_CODEC_ENCODING_CACHE`). None for None (Zarr v2
     metadata, which the walk refuses anyway), and for a setup zarr-python
-    could not describe. The latter is never cached: another thread's import of
-    zarr-python can leave its codec registry incomplete for a moment, which
-    looks like an unknown codec."""
-    if codec_metadata is None:
+    could not describe.
+
+    Such a setup is remembered for this open only, in ``failed`` (the open's
+    `_new_failed_codecs`; the default remembers nothing): another thread's
+    import of zarr-python can leave its codec registry incomplete for a
+    moment, which looks like an unknown codec."""
+    if codec_metadata is None or codec_metadata in failed:
         return None
-    try:
-        return _CODEC_ENCODING_CACHE[codec_metadata]
-    except KeyError:
-        pass
-    encoding = _zarr_codec_encoding(codec_metadata)
+    encoding = _CODEC_ENCODING_CACHE.get(codec_metadata)
     if encoding is None:
-        return None
-    if len(_CODEC_ENCODING_CACHE) >= _CODEC_ENCODING_CACHE_SIZE:
-        _CODEC_ENCODING_CACHE.clear()
-    _CODEC_ENCODING_CACHE[codec_metadata] = encoding
+        encoding = _zarr_codec_encoding(codec_metadata)
+        if encoding is None:
+            if isinstance(failed, set):
+                failed.add(codec_metadata)
+            return None
+        if len(_CODEC_ENCODING_CACHE) >= _CODEC_ENCODING_CACHE_SIZE:
+            _CODEC_ENCODING_CACHE.clear()
+        _CODEC_ENCODING_CACHE[codec_metadata] = encoding
     return encoding
 
 
@@ -939,9 +950,11 @@ class _VarSetup(NamedTuple):
     codecs: dict[str, Any] | None
 
     @classmethod
-    def of(cls, handle: Any, attrs: dict[str, Any], codec_keys: bool) -> _VarSetup:
+    def of(
+        cls, handle: Any, attrs: dict[str, Any], failed_codecs: AbstractSet[str] | None
+    ) -> _VarSetup:
         """The setup of the array behind ``handle``, whose attributes are
-        ``attrs``; with ``codec_keys`` false, without `codecs`."""
+        ``attrs``; without `codecs` if ``failed_codecs`` is None."""
         # Mirror xarray's zarr backend: decode a base64 str/bytes `_FillValue`
         # (raw zarr wire form, as icechunk/virtual stores emit) to a numeric
         # sentinel so CF masking sees one fill value, not a str `_FillValue`
@@ -958,7 +971,9 @@ class _VarSetup(NamedTuple):
             np.dtype(handle.dtype),
             np.dtype(handle.read_dtype),
             fill,
-            _codec_encoding(handle.codec_metadata) if codec_keys else None,
+            None
+            if failed_codecs is None
+            else _codec_encoding(handle.codec_metadata, failed_codecs),
         )
 
 
@@ -966,7 +981,7 @@ class _RustyDataStore(AbstractDataStore):
     """Adapt a Rust ``NodeData`` dict to xarray's ``AbstractDataStore`` so
     ``StoreBackendEntrypoint.open_dataset`` can build the per-group Dataset."""
 
-    __slots__ = ("_codec_keys", "_node", "_plans", "layout")
+    __slots__ = ("_failed_codecs", "_node", "_plans", "layout")
 
     # xarray keeps `store.close` as each Dataset's closer (`set_close`), and
     # every DataTree node built from it, for as long as the tree lives. A
@@ -976,11 +991,16 @@ class _RustyDataStore(AbstractDataStore):
     # pickled. As a static method, `store.close` is `_close_nothing` itself.
     close = staticmethod(_close_nothing)
 
-    def __init__(self, node: dict, plans: OpenPlans | None = None, codec_keys: bool = True) -> None:
+    def __init__(
+        self,
+        node: dict,
+        plans: OpenPlans | None = None,
+        failed_codecs: AbstractSet[str] | None = frozenset(),
+    ) -> None:
         self._node = node
         self._plans = plans
-        #: Whether the variables get the codec keys (`_has_codec_keys`).
-        self._codec_keys = codec_keys
+        #: The open's `_new_failed_codecs`.
+        self._failed_codecs = failed_codecs
         #: Set by `get_variables` when ``plans`` is given: the group's layout
         #: key for `_decode_plan.replay`, or None if a variable has no signature.
         self.layout: tuple | None = None
@@ -1006,7 +1026,7 @@ class _RustyDataStore(AbstractDataStore):
             sig = var.get("sig") if setups is not None else None
             cached = setups.get(sig) if sig is not None else None
             if cached is None:
-                setup = _VarSetup.of(handle, attrs, self._codec_keys)
+                setup = _VarSetup.of(handle, attrs, self._failed_codecs)
                 if sig is not None:
                     setups[sig] = (len(setups), setup)
             else:
@@ -1140,7 +1160,7 @@ def _node_to_dataset(
     decode_timedelta: _DecodeTimedelta,
     lazy_indexes: bool = False,
     plans: OpenPlans | None = None,
-    codec_keys: bool = True,
+    failed_codecs: AbstractSet[str] | None = frozenset(),
 ) -> Dataset:
     """Convert a single ``NodeData`` dict into an ``xr.Dataset`` by
     delegating to xarray's ``StoreBackendEntrypoint`` over a
@@ -1159,7 +1179,7 @@ def _node_to_dataset(
     the indexes go in when the Dataset is built and the decode of an earlier
     group of the same layout can be replayed (`_decode_plan.replay`).
 
-    ``codec_keys`` is the open's `_has_codec_keys`."""
+    ``failed_codecs`` is the open's `_new_failed_codecs`."""
     if plans is not None and not all(
         _is_plain_mapping_or_not_mapping(option)
         for option in (decode_times, use_cftime, decode_timedelta)
@@ -1168,7 +1188,7 @@ def _node_to_dataset(
         # by group. Only a `dict` is known to answer the same every time; any
         # other Mapping is asked again for every group, so nothing is replayed.
         plans = None
-    store = _RustyDataStore(node, plans, codec_keys)
+    store = _RustyDataStore(node, plans, failed_codecs)
     decode_kwargs = _time_decoding(
         {
             "mask_and_scale": mask_and_scale,
@@ -1227,8 +1247,8 @@ class _GroupWalk(NamedTuple):
     tree: dict[str, Any]
     #: The ``drop_variables`` keyword as a list (`_drop_variables_list`).
     drop_variables: list[Any] | None
-    #: Whether the variables get the codec keys (`_has_codec_keys`).
-    codec_keys: bool
+    #: The open's `_new_failed_codecs`.
+    failed_codecs: set[str] | None
 
 
 def _walk_groups(
@@ -1308,7 +1328,7 @@ def _walk_groups(
         # raises). `group_filter` is exempt — an empty match is valid
         # for it per xarray PR #11302's semantics.
         raise KeyError(f"rustytree.{opener}: group {group!r} not found in store")
-    return _GroupWalk(group, tree, drop_variables, _has_codec_keys(tree))
+    return _GroupWalk(group, tree, drop_variables, _new_failed_codecs(tree))
 
 
 def _group_datasets(
@@ -1322,7 +1342,7 @@ def _group_datasets(
     use_cftime: _UseCftime,
     decode_timedelta: _DecodeTimedelta,
     lazy_indexes: bool,
-    codec_keys: bool,
+    failed_codecs: set[str] | None,
     unindexed: str | None = None,
 ) -> dict[str, Dataset]:
     """One Dataset per group of ``tree``, by absolute path, each decoded on
@@ -1345,7 +1365,7 @@ def _group_datasets(
             decode_timedelta=decode_timedelta,
             lazy_indexes=lazy_indexes and path != unindexed,
             plans=plans,
-            codec_keys=codec_keys,
+            failed_codecs=failed_codecs,
         )
         for path, node in tree.items()
     }
@@ -1416,7 +1436,7 @@ class RustytreeBackendEntrypoint(BackendEntrypoint):
     ) -> DataTree:
         # One walk of the subtree and, for the ancestor merge below, of each
         # ancestor's own arrays, which reads each node's metadata once (#200).
-        group, tree, drop_variables, codec_keys = _walk_groups(
+        group, tree, drop_variables, failed_codecs = _walk_groups(
             "open_datatree",
             filename_or_obj,
             drop_variables=drop_variables,
@@ -1464,7 +1484,7 @@ class RustytreeBackendEntrypoint(BackendEntrypoint):
             use_cftime=use_cftime,
             decode_timedelta=decode_timedelta,
             lazy_indexes=lazy_indexes,
-            codec_keys=codec_keys,
+            failed_codecs=failed_codecs,
             # The subtree root that takes the ancestor merge gets its lazy
             # indexes after the merge (below).
             unindexed=group if merge_ancestors else None,
@@ -1494,7 +1514,7 @@ class RustytreeBackendEntrypoint(BackendEntrypoint):
                     drop_variables=drop_variables,
                     use_cftime=use_cftime,
                     decode_timedelta=decode_timedelta,
-                    codec_keys=codec_keys,
+                    failed_codecs=failed_codecs,
                 )
                 for node in ancestor_nodes
             ]
@@ -1568,7 +1588,7 @@ class RustytreeBackendEntrypoint(BackendEntrypoint):
             use_cftime=use_cftime,
             decode_timedelta=decode_timedelta,
             lazy_indexes=lazy_indexes,
-            codec_keys=walk.codec_keys,
+            failed_codecs=walk.failed_codecs,
         )
         # `group` as passed, as in xarray's zarr backend: `""` gives absolute
         # keys, `"/"` relative ones. The keys are xarray's `"."` and `"b"`, not `_reroot`'s `"/"` and `"/b"`.
@@ -1659,7 +1679,7 @@ class RustytreeBackendEntrypoint(BackendEntrypoint):
             drop_variables=drop_variables,
             use_cftime=use_cftime,
             decode_timedelta=decode_timedelta,
-            codec_keys=_has_codec_keys(tree),
+            failed_codecs=_new_failed_codecs(tree),
         )
         return attach_lazy_indexes(ds) if lazy_indexes else ds
 
