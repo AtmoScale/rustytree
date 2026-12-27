@@ -22,6 +22,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -35,6 +36,7 @@ from conftest import (
     S3Stub,
     backend_array_of,
     handle_of,
+    running_s3_stub,
     rustytree_requests,
     s3_endpoint,
     s3_options,
@@ -417,13 +419,158 @@ def test_repeat_open_applies_a_changed_stored_configuration(s3: S3Stub, repo: Re
     assert sorted(key for key in sent if key.startswith("manifests/")) == expected
 
 
-def test_repeat_open_of_a_repository_that_is_gone_is_a_key_error(s3: S3Stub, repo: Repo) -> None:
-    """What an earlier open read does not hide that the repository is gone."""
+def test_repeat_open_of_a_repository_that_is_gone_is_a_key_error(
+    s3: S3Stub, repo: Repo, tmp_path: Path
+) -> None:
+    """What an earlier open read does not hide that the repository is gone,
+    and is dropped then: another repository made in its place is read whole,
+    also one of version 1, which has no `repo` object."""
     _open(s3)
-    for key in [key for key in s3.objects if key.startswith(f"{PREFIX}/")]:
-        del s3.objects[key]
-    with pytest.raises(KeyError, match="no icechunk repository"):
+    s3.objects.clear()
+    for _ in range(2):
+        with pytest.raises(KeyError, match="no icechunk repository"):
+            _open(s3)
+    s3.put_tree(repo.path, PREFIX)
+    tree, sent = _sent_by(s3, lambda: _open(s3))
+    assert tree.attrs["scale"] == 2.0
+    assert sent[:2] == ["repo", f"snapshots/{repo.main}"]
+
+    path = tmp_path / "v1"
+    _commit(
+        icechunk.Repository.create(icechunk.local_filesystem_storage(str(path)), spec_version=1),
+        "main",
+        7.0,
+        "w",
+    )
+    s3.objects.clear()
+    s3.put_tree(path, PREFIX)
+    assert _open(s3).attrs["scale"] == 7.0
+
+
+def test_repeat_open_at_the_bucket_root_sees_the_other_key_layout(
+    s3: S3Stub, repo: Repo, tmp_path: Path
+) -> None:
+    """At a bucket's root icechunk looks once per storage for the keys of an
+    older layout (`/repo` for `repo`), so a repository there is not kept: one
+    made anew in the other layout opens."""
+    url = f"s3://{BUCKET}"
+    s3.put_tree(repo.path, "")
+    s3.objects = {f"/{key}": data for key, data in s3.objects.items() if "data/" not in key}
+    assert _open(s3, url).attrs["scale"] == 2.0
+
+    path = tmp_path / "standard"
+    _commit(
+        icechunk.Repository.create(icechunk.local_filesystem_storage(str(path))), "main", 7.0, "w"
+    )
+    s3.objects.clear()
+    s3.put_tree(path, "")
+    assert _open(s3, url).attrs["scale"] == 7.0
+    assert s3.not_modified == []
+
+
+def test_repeat_open_survives_a_dead_connection(s3: S3Stub, repo: Repo) -> None:
+    """A connection can die without a word while it is idle. An open that
+    gets no answer through the kept client reads through a new one, after 5
+    seconds rather than icechunk's 10 minutes, and that client is kept."""
+    _open(s3)
+    _preloaded(s3, 4)
+    s3.silent_ports = set(s3.ports)
+    s3.ports.clear()
+    start = time.monotonic()
+    tree = _open(s3)
+    np.testing.assert_array_equal(tree["big"].values, 2.0 * _BIG)
+    assert time.monotonic() - start < 15
+    assert s3.ports[0] in s3.silent_ports  # the first request did go there
+    again, sent = _sent_by(s3, lambda: _open(s3))
+    assert (again.attrs["scale"], sent) == (2.0, ["repo (304)"])
+
+
+def test_a_refused_repeat_open_fails_as_a_first_one(s3: S3Stub, repo: Repo) -> None:
+    """A refusal is the same error on a repeat open as on a first one, and
+    does not cost the kept repository its place."""
+    refused = {f"{PREFIX}/repo": 403}
+    s3.refused = dict(refused)
+    with pytest.raises(Exception) as first:  # noqa: PT011 (the type is compared)
         _open(s3)
+    s3.refused = {}
+    _open(s3)
+    s3.refused = dict(refused)
+    with pytest.raises(Exception) as repeat:  # noqa: PT011
+        _open(s3)
+    assert (repeat.type, str(repeat.value)) == (first.type, str(first.value))
+    s3.refused = {}
+    _, sent = _sent_by(s3, lambda: _open(s3))
+    assert sent == ["repo (304)"]
+
+
+def test_a_kept_repository_keeps_at_most_eight_snapshots(s3: S3Stub, repo: Repo) -> None:
+    """The ninth different snapshot starts afresh, on the same connections,
+    so opening many versions of one repository does not keep them all."""
+    repository = icechunk.Repository.open(icechunk.local_filesystem_storage(str(repo.path)))
+    ids = []
+    for i in range(9):
+        session = repository.writable_session("main")
+        root = xr.Dataset(attrs={"scale": float(i)})
+        root.to_zarr(session.store, zarr_format=3, consolidated=False, mode="a")
+        ids.append(session.commit(f"version {i}"))
+    s3.put_tree(repo.path, PREFIX)
+
+    def sent_at(index: int) -> list[str]:
+        tree, sent = _sent_by(s3, lambda: _open(s3, snapshot_id=ids[index]))
+        assert tree.attrs["scale"] == float(index)
+        return [key for key in sent if not key.startswith("manifests/")]
+
+    assert sent_at(0) == ["repo", f"snapshots/{ids[0]}"]
+    ports = set(s3.ports)
+    s3.ports.clear()
+    for i in range(1, 8):
+        assert sent_at(i) == ["repo (304)", f"snapshots/{ids[i]}"]
+    assert sent_at(0) == ["repo (304)"]
+    assert sent_at(8) == ["repo (304)", f"snapshots/{ids[8]}"]
+    assert sent_at(8) == ["repo (304)"]
+    assert sent_at(0) == ["repo (304)", f"snapshots/{ids[0]}"]
+    assert ports & set(s3.ports)
+
+
+def test_threads_open_one_repository_at_once(s3: S3Stub, repo: Repo) -> None:
+    """Each open gets its own version's tree, with nothing kept yet and with
+    a kept repository, while more snapshots are opened than one asset
+    manager serves."""
+    repository = icechunk.Repository.open(icechunk.local_filesystem_storage(str(repo.path)))
+    scales = {repo.first: 1.0, repo.main: 2.0, repo.dev: 3.0}
+    scales |= {_commit(repository, "main", float(i), "w"): float(i) for i in range(4, 11)}
+    s3.put_tree(repo.path, PREFIX)
+
+    def open_(snapshot: str) -> None:
+        tree = _open(s3, snapshot_id=snapshot)
+        assert tree.attrs["scale"] == scales[snapshot]
+        np.testing.assert_array_equal(tree["big"].values, scales[snapshot] * _BIG)
+
+    with ThreadPoolExecutor(8) as pool:
+        for done in [pool.submit(open_, snapshot) for snapshot in list(scales) * 4]:
+            done.result(timeout=120)
+
+
+def test_after_a_change_of_the_environment_reads_go_where_it_says(
+    repo: Repo, s3: S3Stub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The AWS SDK takes a proxy from the environment. Two servers hold the
+    same repository, so the two sessions serialize alike; each open and its
+    later chunk reads go to the server the environment names at the open."""
+    options = {**s3_options(s3), "endpoint": "http://s3.invalid"}
+    with running_s3_stub() as other:
+        other.put_tree(repo.path, PREFIX)
+        for server, idle in [(s3, other), (other, s3), (s3, other)]:
+            monkeypatch.setenv("HTTP_PROXY", s3_endpoint(server))
+            _preloaded(idle, 0)
+            idle.reads.clear()
+            server.reads.clear()
+            tree = _open(s3, storage_options=options)
+            revived = pickle.loads(pickle.dumps(tree["big"].variable))
+            np.testing.assert_array_equal(tree["big"].values, 2.0 * _BIG)
+            np.testing.assert_array_equal(revived.values, 2.0 * _BIG)
+            assert len(_keys(server, "chunks")) == 4  # two chunks, read twice
+            assert idle.reads == []
 
 
 def test_repositories_are_not_shared_across_credentials_or_options(
@@ -483,10 +630,12 @@ def test_only_the_last_eight_repositories_are_kept(s3: S3Stub, repo: Repo) -> No
         s3.put_tree(repo.path, prefix)
         _open(s3, f"s3://{BUCKET}/{prefix}")
     s3.not_modified.clear()
+    # The first was dropped for the ninth; reading it again drops the second.
     _open(s3, f"s3://{BUCKET}/{prefixes[0]}")
     assert s3.not_modified == []
-    _open(s3, f"s3://{BUCKET}/{prefixes[-1]}")
-    assert s3.not_modified == [f"{prefixes[-1]}/repo"]
+    for prefix in prefixes[2:]:
+        _open(s3, f"s3://{BUCKET}/{prefix}")
+    assert s3.not_modified == [f"{prefix}/repo" for prefix in prefixes[2:]]
 
 
 # ---- Requests of the other kinds of open -----------------------------------

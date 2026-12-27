@@ -93,8 +93,16 @@ and the asset manager), and the next one with the same key starts from it. This
 is what an icechunk `Repository` a user keeps does for `readonly_session`: the
 `repo` object is requested again with `If-None-Match`, and a 304 means the
 `RepoInfo` still holds. A changed object replaces the entry and gets a new
-asset manager, on the same client, so the snapshots of a branch that keeps
-moving are not all kept.
+asset manager, on the same client. So does the ninth different snapshot opened
+(`SNAPSHOTS_PER_ASSET_MANAGER`). Without these two, the snapshots of a branch
+that keeps moving, or of a loop over versions, would all be kept, up to
+icechunk's own limits of 500,000 nodes and 15,000,000 chunk references.
+
+The kept client only ever saves work, it never decides that an open fails
+(`read_kept_repository`). When it gives no answer in 5 s
+(`KEPT_READ_TIMEOUT`), an error, or no `repo` object, the open goes on with a
+new client, as a first open does. icechunk itself would wait 10 minutes on a
+connection that died without a word.
 
 - The key is the storage as icechunk serializes it (bucket, prefix, options,
   kind of credentials) and a hash of the process environment, from which the
@@ -102,6 +110,9 @@ moving are not all kept.
 - Only anonymous opens are kept. With environment credentials the client keeps
   the keys it resolved, and each open must resolve them again; static keys
   would be in the key.
+- A repository at the root of a bucket is not kept: there icechunk's storage
+  looks up once which of two key layouts it has (`repo` or `/repo`), and a
+  kept one would never see a repository made anew in the other.
 - At most 8 are kept, least recently used dropped first. The switches of the
   session cache (below) apply, and like it they are not fork-safe.
 
@@ -614,11 +625,11 @@ repeats those steps itself (see *Decode plans* and *Lazy indexes*).
   and a reused one already holds it. An `s3://` URL opened as an icechunk
   repository with anonymous or environment credentials also puts the session
   it opened in the cache, under that session's bytes, for the handles revived
-  from its pickles: an anonymous open reuses an entry with equal bytes, and an
-  environment one replaces it (`SessionCache::replace`), because the bytes say
-  `from_env` and not which keys were resolved. So sessions with equal bytes
-  share one live session, except that a URL open with environment credentials
-  reads through its own. Separate `Repository.open` calls of the same snapshot usually
+  from its pickles. It replaces an entry with equal bytes
+  (`LruCache::replace`), because the bytes do not say in which environment
+  (keys, endpoint, proxy) that entry's client was built. So sessions with equal
+  bytes share one live session, except that a URL open reads through its own
+  (anonymous ones of a kept repository share its asset manager). Separate `Repository.open` calls of the same snapshot usually
   serialize to equal bytes, but can differ (for example for a repository with
   several virtual chunk containers, whose containers and credentials icechunk
   serializes from `HashMap`s); such sessions each get their own entry and gain

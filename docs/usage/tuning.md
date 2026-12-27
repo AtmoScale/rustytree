@@ -54,9 +54,9 @@ sessions it builds in a process-wide cache keyed by those exact bytes:
 - An anonymous open of a repository from its `s3://` URL (`"anon": True`) also
   keeps the repository, with its connections, up to **8** of them. The next
   open of the same URL and options asks S3 whether the repository changed. If
-  not, that is its only request: no new connection, and no download of the
-  repository file or the snapshot. If it changed, the open reads the new file,
-  so it always returns the current tip of a branch. See
+  not, it reads neither the repository file nor a snapshot it has already
+  read. If it changed, the open reads the new file, so it always returns the
+  current tip of a branch. See
   [Repeat opens of an `s3://` URL](#repeat-opens-of-an-s3-url).
 - Set the environment variable `RUSTYTREE_NO_SESSION_CACHE` (to any value) to
   bypass both caches: every open then builds a fresh session.
@@ -88,10 +88,25 @@ What an open of an icechunk repository from its URL reuses in the same process:
 
 | Credentials in `storage_options` | Reused by the next open |
 |---|---|
-| `"anon": True` | The connections, the repository file if it did not change, and the snapshots and manifests already read |
+| `"anon": True`, below a prefix | The connections, the repository file if it did not change, and the snapshots and manifests already read |
+| `"anon": True`, at the root of a bucket (`s3://bucket`) | Nothing |
 | None (environment) | Nothing: each open resolves the environment again |
 | `access_key_id` and `secret_access_key` | Nothing |
 
+- With `lazy_indexes=True` and a version already read, the question whether the
+  repository changed is the open's only request. A default open also reads its
+  index coordinates again, and another branch, tag or snapshot id its own
+  snapshot.
+- If S3 does not answer that question within 5 seconds (a connection can die
+  unnoticed, for example when a laptop sleeps or changes network), the open
+  starts again with a new connection, as a first open does.
+- Memory: a kept repository holds at most 8 different snapshots, with the
+  manifests read for them. The ninth starts again from none. On KLOT (185
+  groups) one snapshot takes about 10 MB, so its repository holds up to about
+  80 MB, and eight like it up to about 640 MB. The cached sessions and your
+  open trees can hold earlier snapshots a while longer. Opening 40 KLOT
+  snapshots one after the other took the process to 320 MB at most, as
+  without kept repositories (340 MB).
 - To reuse the connections with credentials, keep one icechunk `Repository`
   and pass `repo.readonly_session("main").store` for each open, as above.
 - A kept repository is only for opens with the same options and the same
