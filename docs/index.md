@@ -122,6 +122,11 @@ Why the backend is in Rust, and how it works.
 
 ## About
 
+rustytree was created by Alfonso Ladino and is maintained by
+[AtmoScale](https://atmoscale.ai/). The article
+[Why large xarray DataTrees are slow to open](https://atmoscale.ai/insights/rustytree-xarray-zarr-engine.html)
+explains the problem that it solves.
+
 The [README](https://github.com/AtmoScale/rustytree/blob/main/README.md) says when to use it
 and when to use `engine="zarr"` instead.
 
