@@ -112,6 +112,8 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   paragraphs, more lists, and no issue numbers or commit hashes ([#303], #272).
 - The CF times and encoding page (`docs/usage/times.md`) has shorter sentences and
   paragraphs, more lists, and no issue numbers ([#308], #272).
+- The "Groups and trees" page (`docs/usage/groups.md`) has shorter sentences and
+  paragraphs, more lists, and no issue numbers ([#312], #272).
 
 - `branch=` on an `s3://` URL now opens the URL as an icechunk repository at
   that branch ([#293], #289). It was silently ignored there, and the URL read
@@ -3598,4 +3600,5 @@ below.
 [#308]: https://github.com/AtmoScale/rustytree/pull/308
 [#309]: https://github.com/AtmoScale/rustytree/pull/309
 [#310]: https://github.com/AtmoScale/rustytree/pull/310
+[#312]: https://github.com/AtmoScale/rustytree/pull/312
 [#314]: https://github.com/AtmoScale/rustytree/pull/314
