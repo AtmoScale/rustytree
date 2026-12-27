@@ -253,11 +253,11 @@ following keys:
   `ValueError`. So is an open whose arrays on such grids declare more than
   that together (see [Errors](errors.md#errors)).
 
-The five keys come from zarr-python. rustytree imports it at the first open of
-a process, in a thread that runs while the store is read and ends before the
-open returns. `import rustytree` alone does not import it. zarr-python parses
-each distinct codec setup once per process, whatever the shape and chunks of
-the arrays that share it. Sharded arrays on a `regular` grid share it only with the same
+The five keys come from zarr-python, which rustytree imports at the first
+open that has an array, unless the process has imported it already (importing
+`icechunk` does). zarr-python parses each distinct
+codec setup once per process, whatever the shape and chunks of the arrays
+that share it. Sharded arrays on a `regular` grid share it only with the same
 shard shape. The variables share the resulting objects.
 
 The five keys are left out, with no warning, in the following cases, where
@@ -265,11 +265,14 @@ they cannot be described:
 
 - zarr-python is not installed (it is not a dependency of rustytree; xarray
   needs it for `to_zarr` anyway);
+- importing zarr-python fails although it is installed, for example because
+  another thread is importing part of it at that moment. No variable of that
+  open has the keys; the next open tries again;
 - zarr-python cannot parse an array's codecs, for example `packbits`, which
   rustytree reads and zarr-python does not know (`engine="zarr"` cannot open
   such an array at all).
 
-The open succeeds and reads work in both cases. `to_zarr` then writes that
+The open succeeds and reads work in all these cases. `to_zarr` then writes that
 variable with xarray's defaults, unless you set its `encoding` yourself. A
 Dataset or DataTree that holds the codec objects pickles like one opened
 with `engine="zarr"`: unpickling it needs zarr-python.

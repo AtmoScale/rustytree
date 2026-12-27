@@ -223,10 +223,5 @@ import of rustytree: the released rustytree 0.8.0 wheel (a release build),
 xarray 2026.12.0, Python 3.13, a Linux laptop, a store of 10 groups on local
 disk.
 
-The first open also imports zarr-python (about 0.1 s), which describes the
-codecs in `encoding`. It does so while the store is read, so on a store that
-takes longer than that to read, such as one on S3, the import adds little to
-the open.
-
 The cost is paid once per process, and both forms give the same result (with
 `chunks=`, the names of the Dask arrays differ).

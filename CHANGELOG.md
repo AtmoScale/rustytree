@@ -126,15 +126,6 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   tip of a branch. A session (`session.store`) opens as before. A version-1
   repository has no `repo` file: it opens through icechunk's own calls, and
   now costs one more round trip.
-- The first open of a process imports zarr-python in a thread while the store
-  is read, instead of after it ([#310], #307). The time an open takes after
-  the store is read falls by about 0.12 s. The whole open went from 0.80 s to
-  0.67 s for a store of 82 groups on S3 (20 new processes per build), and from
-  1.66 s to 1.50 s for one of 185 groups (KLOT, 60 per build); there the
-  network varies by more than the gain, and three shorter series did not show
-  it. Medians, release builds, anonymous reads from a Linux laptop (Intel
-  i7-9750H) on a shared network. `encoding` is unchanged, and
-  `import rustytree` alone still does not import zarr-python.
 - The `ValueError` for a `storage_options` value that is not a boolean no
   longer quotes the value ([#293], #289).
 - The links in the README, the docs, the package metadata, the xarray engine
@@ -252,12 +243,15 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ### Fixed
 
-- Variables no longer lose `compressors`, `filters`, `serializer`, `shards`
-  and `fill_value` from `encoding` for the rest of the process when another
-  thread imports a zarr-python submodule during the first open ([#310], #307).
-  That can make rustytree's own import of zarr-python fail for a moment, which
-  it took for zarr-python not being installed, and remembered. It now tries
-  again.
+- A failed import of zarr-python during an open is no longer remembered
+  ([#310], #307). When another thread imported part of zarr-python at the
+  wrong moment, rustytree took the error for zarr-python not being installed,
+  or its codecs for unknown ones, and every later open of the process left
+  `compressors`, `filters`, `serializer`, `shards` and `fill_value` out of
+  `encoding`. The open during which that happens can still lack these keys,
+  then for all of its variables; the next open tries again, and has them once
+  zarr-python can be imported. An error other than `ImportError` from that
+  import no longer makes the open fail.
 - An array with two or more `numcodecs.fixedscaleoffset` filters before a
   sharding codec reads the values `engine="zarr"` reads ([#309], #301). An
   inner chunk that zarr-python left out of a shard read as wrong numbers,

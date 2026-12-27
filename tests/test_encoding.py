@@ -466,7 +466,7 @@ real_import = builtins.__import__
 
 def recording_import(name, *args, **kwargs):
     # Record the imports of zarr that rustytree's codec lookup makes.
-    if name.split(".")[0] == "zarr" and sys._getframe(1).f_code.co_name == "_zarr_codec_encoding":
+    if name.split(".")[0] == "zarr" and sys._getframe(1).f_code.co_name == "_zarr_is_importable":
         reached.append(name)
     return real_import(name, *args, **kwargs)
 

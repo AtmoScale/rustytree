@@ -26,16 +26,12 @@ by:
 
 from __future__ import annotations
 
-import importlib
 import json
 import logging
 import os
 import sys
-import threading
-import time
 import warnings
-from collections.abc import Collection, Hashable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Collection, Hashable, Iterable, Mapping
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
@@ -75,33 +71,50 @@ _UseCftime = bool | Mapping[str, bool] | None
 _DecodeTimedelta = bool | CFTimedeltaCoder | Mapping[str, bool | CFTimedeltaCoder] | None
 
 #: The codec keys `_zarr_codec_encoding` gave for each codec setup, by the
-#: string `ZarrsArrayHandle.codec_metadata` returns for it; None where they
-#: could not be described. Process-wide; emptied when it reaches
-#: `_CODEC_ENCODING_CACHE_SIZE` entries. The values are immutable (zarr-python
+#: string `ZarrsArrayHandle.codec_metadata` returns for it. A setup that could
+#: not be described is not kept, so the next open tries it again. Process-wide;
+#: emptied when it reaches `_CODEC_ENCODING_CACHE_SIZE` entries. The values are immutable (zarr-python
 #: codecs are frozen dataclasses, the rest tuples and numpy scalars), so every
 #: variable with that setup shares them.
-_CODEC_ENCODING_CACHE: dict[str, dict[str, Any] | None] = {}
+_CODEC_ENCODING_CACHE: dict[str, dict[str, Any]] = {}
 _CODEC_ENCODING_CACHE_SIZE = 256
 
-#: Whether zarr-python was looked for and is not installed: set by
-#: `_import_zarr`, so that later opens start no thread for it.
-_ZARR_IS_MISSING = False
 
-#: Seconds between the two attempts of `_import_zarr`: longer than what is
-#: usually left of another thread's import of zarr-python (10 to 15 ms where
-#: measured).
-_ZARR_IMPORT_PAUSE = 0.05
+def _zarr_is_importable() -> bool:
+    """Import the modules of zarr-python that `_zarr_codec_encoding` uses, and
+    say whether that worked.
+
+    Called once per open that has an array, after the walk. False leaves the
+    codec keys out of the whole open, so its variables agree. Nothing is
+    remembered: zarr-python may be missing, but an import can also fail for a
+    moment while another thread imports one of its submodules (``ImportError``
+    or ``KeyError`` from a partially initialised module), and the next open
+    then succeeds. Any error counts, since the open needs none of this to
+    return its variables.
+    """
+    try:
+        # `zarr` first: another thread's `import zarr` then takes the import
+        # locks in the same order, and neither import can fail for the other.
+        import zarr
+
+        # Not used by name, but it registers the codecs: an import of it that
+        # failed in another thread leaves zarr imported without them.
+        import zarr.codecs
+        import zarr.core.array
+        import zarr.core.metadata.v3
+        import zarr.storage  # noqa: F401
+    except Exception:
+        logger.debug("cannot import zarr: no codec keys in this open", exc_info=True)
+        return False
+    return True
 
 
-class _ZarrImportFailed(Exception):
-    """zarr-python is there but its import failed (`_zarr_codec_encoding`).
-    The next open tries again, so nothing is cached."""
-
-
-def _is_zarr_missing(exc: Exception) -> bool:
-    """Whether ``exc``, raised by an import of zarr-python, says that
-    zarr-python itself is not installed (not a module it needs)."""
-    return isinstance(exc, ModuleNotFoundError) and exc.name == "zarr"
+def _has_codec_keys(tree: Mapping[str, Any]) -> bool:
+    """Whether the variables of ``tree`` (the walk's ``{path: NodeData}``) get
+    the codec keys of ``encoding``: decided once for the whole open
+    (`_zarr_is_importable`), without importing zarr-python for a tree that has
+    no array."""
+    return any(node["vars"] for node in tree.values()) and _zarr_is_importable()
 
 
 def _zarr_codec_encoding(codec_metadata: str) -> dict[str, Any] | None:
@@ -126,13 +139,8 @@ def _zarr_codec_encoding(codec_metadata: str) -> dict[str, Any] | None:
     ``shards`` for one, #204). For an array on any other grid ``shards`` is
     then the placeholder's; `_RustyDataStore.get_variables` replaces it.
 
-    The import can fail although zarr-python is installed: while another
-    thread imports one of its submodules, either thread can meet a partially
-    initialised module (``ImportError``, ``KeyError``). That raises
-    `_ZarrImportFailed`, which `_codec_encoding` does not cache.
-
     The only use of zarr-python classes outside its public API is here. None
-    when zarr-python is not installed, and when the parse or a property
+    when zarr-python is not importable, and when the parse or a property
     raises one of the errors an unknown codec (``UnknownCodecError`` is a
     ``ValueError``; older zarr-python raised ``KeyError``), an unsupported
     chunk grid (``NotImplementedError``) or a
@@ -146,10 +154,8 @@ def _zarr_codec_encoding(codec_metadata: str) -> dict[str, Any] | None:
         from zarr.core.array import AsyncArray
         from zarr.core.metadata.v3 import ArrayV3Metadata
         from zarr.storage import MemoryStore, StorePath
-    except (ImportError, KeyError) as exc:
-        if _is_zarr_missing(exc):
-            return None
-        raise _ZarrImportFailed from exc
+    except ImportError:
+        return None
     document = json.loads(codec_metadata)
     try:
         metadata = ArrayV3Metadata.from_dict(document)
@@ -191,18 +197,18 @@ def _compact_chunk_sizes(
 def _codec_encoding(codec_metadata: str | None) -> dict[str, Any] | None:
     """`_zarr_codec_encoding` of ``codec_metadata``, made once per process for
     each codec setup (see `_CODEC_ENCODING_CACHE`). None for None (Zarr v2
-    metadata, which the walk refuses anyway), and, for this open only, where
-    the import of zarr-python failed (`_ZarrImportFailed`)."""
+    metadata, which the walk refuses anyway), and for a setup zarr-python
+    could not describe. The latter is never cached: another thread's import of
+    zarr-python can leave its codec registry incomplete for a moment, which
+    looks like an unknown codec."""
     if codec_metadata is None:
         return None
     try:
         return _CODEC_ENCODING_CACHE[codec_metadata]
     except KeyError:
         pass
-    try:
-        encoding = _zarr_codec_encoding(codec_metadata)
-    except _ZarrImportFailed:
-        logger.debug("importing zarr failed: no codec keys in encoding", exc_info=True)
+    encoding = _zarr_codec_encoding(codec_metadata)
+    if encoding is None:
         return None
     if len(_CODEC_ENCODING_CACHE) >= _CODEC_ENCODING_CACHE_SIZE:
         _CODEC_ENCODING_CACHE.clear()
@@ -673,75 +679,6 @@ def _rust_source_and_options(
     return source, None if isinstance(source, bytes) else storage_options
 
 
-def _import_zarr() -> None:
-    """Import zarr-python, in the thread of `_zarr_imported_meanwhile`.
-
-    A failed import is tried once more after `_ZARR_IMPORT_PAUSE`: another
-    thread that is importing a zarr-python submodule makes it fail until that
-    import ends (`_zarr_codec_encoding`). An error is left for
-    `_zarr_codec_encoding`, whose own import, on the opening thread, tries
-    again. A missing module is not looked for twice, and that zarr-python
-    itself is not installed is remembered (`_ZARR_IS_MISSING`).
-    """
-    global _ZARR_IS_MISSING
-    for pause in (_ZARR_IMPORT_PAUSE, None):
-        try:
-            importlib.import_module("zarr")
-            return
-        except Exception as exc:
-            if _is_zarr_missing(exc):
-                _ZARR_IS_MISSING = True
-                return
-            logger.debug("importing zarr during the walk failed", exc_info=True)
-            if pause is None or isinstance(exc, ModuleNotFoundError):
-                return
-            time.sleep(pause)
-
-
-def _inside_an_import() -> bool:
-    """Whether the calling code runs as part of a module's import (a script
-    imported as a module that opens a store at its top level)."""
-    frame = sys._getframe(1)
-    while frame is not None:
-        if frame.f_code.co_filename == "<frozen importlib._bootstrap>":
-            return True
-        frame = frame.f_back
-    return False
-
-
-@contextmanager
-def _zarr_imported_meanwhile() -> Iterator[None]:
-    """Import zarr-python in a thread while the body, the Rust walk, runs.
-
-    The first open of a process needs zarr-python for ``encoding``
-    (`_zarr_codec_encoding`), an import of about 0.1 s. The walk releases the
-    GIL and mostly waits for the store, so the import fits in that wait
-    (#307). The thread is joined before this returns or raises: none outlives
-    the open, unless a ``KeyboardInterrupt`` stops the join; the thread then
-    ends with the import.
-
-    No thread is started when zarr-python is imported already or being
-    imported (it has an entry in ``sys.modules``), when an earlier open found
-    it is not installed (`_ZARR_IS_MISSING`), nor inside a module's import:
-    the caller then holds that module's import lock, and joining a thread
-    that came to need the same module would never end. The import then
-    happens where it is needed, as it does when a thread cannot be started
-    (at interpreter shutdown, or at the system's thread limit).
-    """
-    thread = None
-    if not _ZARR_IS_MISSING and "zarr" not in sys.modules and not _inside_an_import():
-        thread = threading.Thread(target=_import_zarr, name="rustytree-import-zarr")
-        try:
-            thread.start()
-        except RuntimeError:
-            thread = None
-    try:
-        yield
-    finally:
-        if thread is not None:
-            thread.join()
-
-
 def _rust_open_or_explain(rust_open: Any, source: Any, **kwargs: Any) -> Any:
     """Call the Rust `open_datatree`, translating the credentials-fetcher
     deserialize failure into an actionable error.
@@ -753,8 +690,7 @@ def _rust_open_or_explain(rust_open: Any, source: Any, **kwargs: Any) -> Any:
     unpickling an array handle on a Dask worker is explained too.
     """
     try:
-        with _zarr_imported_meanwhile():
-            return rust_open(source, **kwargs)
+        return rust_open(source, **kwargs)
     except ValueError as exc:
         if isinstance(source, bytes) and _is_python_credentials_fetcher_error(exc):
             from rustytree._rustytree import _versions_here
@@ -1003,9 +939,9 @@ class _VarSetup(NamedTuple):
     codecs: dict[str, Any] | None
 
     @classmethod
-    def of(cls, handle: Any, attrs: dict[str, Any]) -> _VarSetup:
+    def of(cls, handle: Any, attrs: dict[str, Any], codec_keys: bool) -> _VarSetup:
         """The setup of the array behind ``handle``, whose attributes are
-        ``attrs``."""
+        ``attrs``; with ``codec_keys`` false, without `codecs`."""
         # Mirror xarray's zarr backend: decode a base64 str/bytes `_FillValue`
         # (raw zarr wire form, as icechunk/virtual stores emit) to a numeric
         # sentinel so CF masking sees one fill value, not a str `_FillValue`
@@ -1022,7 +958,7 @@ class _VarSetup(NamedTuple):
             np.dtype(handle.dtype),
             np.dtype(handle.read_dtype),
             fill,
-            _codec_encoding(handle.codec_metadata),
+            _codec_encoding(handle.codec_metadata) if codec_keys else None,
         )
 
 
@@ -1030,7 +966,7 @@ class _RustyDataStore(AbstractDataStore):
     """Adapt a Rust ``NodeData`` dict to xarray's ``AbstractDataStore`` so
     ``StoreBackendEntrypoint.open_dataset`` can build the per-group Dataset."""
 
-    __slots__ = ("_node", "_plans", "layout")
+    __slots__ = ("_codec_keys", "_node", "_plans", "layout")
 
     # xarray keeps `store.close` as each Dataset's closer (`set_close`), and
     # every DataTree node built from it, for as long as the tree lives. A
@@ -1040,9 +976,11 @@ class _RustyDataStore(AbstractDataStore):
     # pickled. As a static method, `store.close` is `_close_nothing` itself.
     close = staticmethod(_close_nothing)
 
-    def __init__(self, node: dict, plans: OpenPlans | None = None) -> None:
+    def __init__(self, node: dict, plans: OpenPlans | None = None, codec_keys: bool = True) -> None:
         self._node = node
         self._plans = plans
+        #: Whether the variables get the codec keys (`_has_codec_keys`).
+        self._codec_keys = codec_keys
         #: Set by `get_variables` when ``plans`` is given: the group's layout
         #: key for `_decode_plan.replay`, or None if a variable has no signature.
         self.layout: tuple | None = None
@@ -1068,7 +1006,7 @@ class _RustyDataStore(AbstractDataStore):
             sig = var.get("sig") if setups is not None else None
             cached = setups.get(sig) if sig is not None else None
             if cached is None:
-                setup = _VarSetup.of(handle, attrs)
+                setup = _VarSetup.of(handle, attrs, self._codec_keys)
                 if sig is not None:
                     setups[sig] = (len(setups), setup)
             else:
@@ -1202,6 +1140,7 @@ def _node_to_dataset(
     decode_timedelta: _DecodeTimedelta,
     lazy_indexes: bool = False,
     plans: OpenPlans | None = None,
+    codec_keys: bool = True,
 ) -> Dataset:
     """Convert a single ``NodeData`` dict into an ``xr.Dataset`` by
     delegating to xarray's ``StoreBackendEntrypoint`` over a
@@ -1218,7 +1157,9 @@ def _node_to_dataset(
     of a tree open (``plans``, the open's caches), repeats the steps of
     ``StoreBackendEntrypoint.open_dataset`` instead of delegating, so that
     the indexes go in when the Dataset is built and the decode of an earlier
-    group of the same layout can be replayed (`_decode_plan.replay`)."""
+    group of the same layout can be replayed (`_decode_plan.replay`).
+
+    ``codec_keys`` is the open's `_has_codec_keys`."""
     if plans is not None and not all(
         _is_plain_mapping_or_not_mapping(option)
         for option in (decode_times, use_cftime, decode_timedelta)
@@ -1227,7 +1168,7 @@ def _node_to_dataset(
         # by group. Only a `dict` is known to answer the same every time; any
         # other Mapping is asked again for every group, so nothing is replayed.
         plans = None
-    store = _RustyDataStore(node, plans)
+    store = _RustyDataStore(node, plans, codec_keys)
     decode_kwargs = _time_decoding(
         {
             "mask_and_scale": mask_and_scale,
@@ -1286,6 +1227,8 @@ class _GroupWalk(NamedTuple):
     tree: dict[str, Any]
     #: The ``drop_variables`` keyword as a list (`_drop_variables_list`).
     drop_variables: list[Any] | None
+    #: Whether the variables get the codec keys (`_has_codec_keys`).
+    codec_keys: bool
 
 
 def _walk_groups(
@@ -1365,7 +1308,7 @@ def _walk_groups(
         # raises). `group_filter` is exempt — an empty match is valid
         # for it per xarray PR #11302's semantics.
         raise KeyError(f"rustytree.{opener}: group {group!r} not found in store")
-    return _GroupWalk(group, tree, drop_variables)
+    return _GroupWalk(group, tree, drop_variables, _has_codec_keys(tree))
 
 
 def _group_datasets(
@@ -1379,6 +1322,7 @@ def _group_datasets(
     use_cftime: _UseCftime,
     decode_timedelta: _DecodeTimedelta,
     lazy_indexes: bool,
+    codec_keys: bool,
     unindexed: str | None = None,
 ) -> dict[str, Dataset]:
     """One Dataset per group of ``tree``, by absolute path, each decoded on
@@ -1401,6 +1345,7 @@ def _group_datasets(
             decode_timedelta=decode_timedelta,
             lazy_indexes=lazy_indexes and path != unindexed,
             plans=plans,
+            codec_keys=codec_keys,
         )
         for path, node in tree.items()
     }
@@ -1471,7 +1416,7 @@ class RustytreeBackendEntrypoint(BackendEntrypoint):
     ) -> DataTree:
         # One walk of the subtree and, for the ancestor merge below, of each
         # ancestor's own arrays, which reads each node's metadata once (#200).
-        group, tree, drop_variables = _walk_groups(
+        group, tree, drop_variables, codec_keys = _walk_groups(
             "open_datatree",
             filename_or_obj,
             drop_variables=drop_variables,
@@ -1519,6 +1464,7 @@ class RustytreeBackendEntrypoint(BackendEntrypoint):
             use_cftime=use_cftime,
             decode_timedelta=decode_timedelta,
             lazy_indexes=lazy_indexes,
+            codec_keys=codec_keys,
             # The subtree root that takes the ancestor merge gets its lazy
             # indexes after the merge (below).
             unindexed=group if merge_ancestors else None,
@@ -1548,6 +1494,7 @@ class RustytreeBackendEntrypoint(BackendEntrypoint):
                     drop_variables=drop_variables,
                     use_cftime=use_cftime,
                     decode_timedelta=decode_timedelta,
+                    codec_keys=codec_keys,
                 )
                 for node in ancestor_nodes
             ]
@@ -1621,6 +1568,7 @@ class RustytreeBackendEntrypoint(BackendEntrypoint):
             use_cftime=use_cftime,
             decode_timedelta=decode_timedelta,
             lazy_indexes=lazy_indexes,
+            codec_keys=walk.codec_keys,
         )
         # `group` as passed, as in xarray's zarr backend: `""` gives absolute
         # keys, `"/"` relative ones. The keys are xarray's `"."` and `"b"`, not `_reroot`'s `"/"` and `"/b"`.
@@ -1711,6 +1659,7 @@ class RustytreeBackendEntrypoint(BackendEntrypoint):
             drop_variables=drop_variables,
             use_cftime=use_cftime,
             decode_timedelta=decode_timedelta,
+            codec_keys=_has_codec_keys(tree),
         )
         return attach_lazy_indexes(ds) if lazy_indexes else ds
 
