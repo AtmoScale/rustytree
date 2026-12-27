@@ -241,6 +241,20 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ### Fixed
 
+- An array whose `numcodecs.fixedscaleoffset` filter names its types, such as
+  `float32` or `int16`, opens ([#304], #302). zarr-python writes the name for a
+  filter made without `dtype`, and writes `astype` as it was given. rustytree
+  knew only type strings such as `<f4`, so the array, and with it the whole
+  group, failed to open with `fixedscaleoffset cannot interpret Zarr V2 data
+  type as V3 equivalent`. The names and one-letter codes that `numpy.dtype`
+  accepts for the types this filter supports now read as their type strings
+  do. Still refused at open are `long` and `ulong`, also as `l` and `L` (their
+  size depends on the platform; `l` is what `np.dtype("int64").char` gives on
+  Linux), a letter with a byte order (`>h`), and a type string padded with
+  zeros (`i04`). A filter that names a type it does not support here
+  (`float16`, `bool`, `complex64`, `complex128`, or an alias such as `half`)
+  no longer keeps the group from opening: only a read of that array fails, as
+  it did with the type string.
 - A float array whose `numcodecs.fixedscaleoffset` filter comes before a
   sharding codec reads the values `engine="zarr"` reads ([#300], #284). An
   inner chunk that zarr-python left out, because its stored values equal the
@@ -257,7 +271,7 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   release builds, local disk, warm page cache, `RAYON_NUM_THREADS=4`, Intel
   i7-9750H.
 - An array with the `numcodecs.fixedscaleoffset` filter reads the values
-  `engine="zarr"` reads, with the exception below ([#281]). The offset
+  `engine="zarr"` reads, with the exceptions below ([#281]). The offset
   and scale were held as 32-bit floats, so a `float64` array with an offset of
   273.15 read 280.1299939 for 280.13, and an `int32` one could read one off. A
   filter stored as a one-byte type (`|u1`), which failed to open, now opens.
@@ -266,9 +280,12 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   itself. For them it also mirrors zarr-python where the filter comes before a
   sharding codec: an inner chunk that zarr-python left out because its stored
   values equal the fill value read as the fill value, and now reads as
-  written. The exception, beside a chain of these filters (#301): a value past
+  written. The exceptions, beside a chain of these filters (#301): a value past
   the upper end of a `uint32` (or below -2^31) reads as its low 32 bits, where
-  NumPy mostly gives 0 (or 2^31).
+  NumPy mostly gives 0 (or 2^31). And for a big-endian `dtype` (`>i2`) without
+  `astype`, rustytree returns the values that were written, where zarr-python
+  3.5.0 with numcodecs 0.18.0, once the array is reopened, reads byte-swapped
+  ones.
   Some reads of integer arrays with this filter take longer than before. Of an
   integer array stored in its own dtype, the filter's default, the most is a
   read of one uncompressed chunk of 2048 x 4096: `int16` 14.6 to 17.8 ms (1.22
@@ -3555,4 +3572,5 @@ below.
 [#306]: https://github.com/AtmoScale/rustytree/pull/306
 [#300]: https://github.com/AtmoScale/rustytree/pull/300
 [#303]: https://github.com/AtmoScale/rustytree/pull/303
+[#304]: https://github.com/AtmoScale/rustytree/pull/304
 [#305]: https://github.com/AtmoScale/rustytree/pull/305
