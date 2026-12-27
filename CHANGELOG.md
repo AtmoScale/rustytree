@@ -318,6 +318,13 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   the storage of a session, such as `s3_requester_pays`. A value that an
   error held outside quotes would still be shown; none is known. No released
   pair of icechunk versions is known to have put a credential in an error.
+- The error for a pickled array whose state cannot be decoded (`corrupt
+  ZarrsArrayHandle pickle state`) no longer shows what it quotes from the
+  state ([#313], #274): the quoted value is `<redacted>`, by the rule of the
+  session error ([#262]). It now also says what to do: have the same rustytree
+  version where the array is pickled and where it is reopened. No state that
+  rustytree writes holds a secret there; a state built by another tool could,
+  as shown with hand-built bytes only.
 - Docs: wrong statements in the README and `docs/` ([#252], #246). The
   install instructions now say that icechunk is installed separately, the
   glob keyword is `group_filter=`, the `storage_options` keys and the URL
@@ -3591,3 +3598,4 @@ below.
 [#308]: https://github.com/AtmoScale/rustytree/pull/308
 [#309]: https://github.com/AtmoScale/rustytree/pull/309
 [#310]: https://github.com/AtmoScale/rustytree/pull/310
+[#313]: https://github.com/AtmoScale/rustytree/pull/313

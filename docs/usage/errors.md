@@ -99,6 +99,12 @@ A Zarr v2 array at a literal `group=` path is a `KeyError`: see
 
 **Error:** `ValueError` naming the versions of rustytree, its icechunk crate and the installed Python icechunk, with the text of icechunk's own error as its `__cause__`. What that error quotes from the session could be a credential, so the error is cut at its first quote and ends with `<redacted>` there. Only a message that serde itself builds (`unknown variant`, `unknown field`, `invalid type`, `invalid value`) keeps its text after the value, such as ``unknown variant `<redacted>`, expected one of `from_env`, `anonymous`, `static`, `refreshable` ``, and only there is the value shown, when all of it is exactly one of the type names icechunk uses for the credentials and the storage of a session (such as `s3_requester_pays`, `static` or `PythonCredentialsFetcher`; the list is `KNOWN_TAGS` in `src/error.rs`). So a type name of a later icechunk that the list lacks is `<redacted>` too, and so is a field name. The guarantee covers what an error puts in quotes: an error that held a value from the session outside quotes would show it, and none is known in icechunk 2.5.0 and the crates it decodes with. Versions that differ but whose sessions decode open with no warning.
 
+### Pickled array whose state cannot be decoded
+
+**Condition:** The bytes a pickled lazy array is reopened from (on a Dask worker, say) are not the state rustytree writes: the array was pickled by another rustytree version, or the bytes were damaged (#274).
+
+**Error:** `ValueError` starting with `rustytree: corrupt ZarrsArrayHandle pickle state`, which says to have the same rustytree version where the array is pickled and where it is reopened, and ends with the decoder's own error. What that error quotes from the state is `<redacted>`, by the rule of the session error above. The state rustytree writes holds no secret outside the session bytes; a state from elsewhere could.
+
 ### Corrupt shard
 
 **Condition:** A read that needs an inner chunk which the index of its shard puts outside the shard (a corrupt shard).

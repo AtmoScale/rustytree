@@ -408,3 +408,55 @@ def test_other_version_that_opens_does_not_warn(
         warnings.simplefilter("error")
         tree = xr.open_datatree(session.store, engine="rustytree")
         np.testing.assert_array_equal(tree["temp"].values, expected)
+
+
+#: Made-up values for a pickle state that rustytree never writes (#274): an
+#: access key id, and a presigned URL whose query string is the secret.
+STATE_SECRETS = ("AKIAFAKEFAKEFAKE1234", "s3://bucket/key?X-Amz-Signature=deadbeef")
+
+#: The state of an array handle is msgpack of
+#: `[{"IcechunkSession": [[byte, ...]]}, "/temp"]`. Each of these puts a string
+#: where that layout has none, as a state of another tool or of a later
+#: `ReopenSpec` could, and gives what serde says of it once redacted.
+CORRUPT_STATES = {
+    "variant": (
+        lambda value: b"\x92\x81" + _msgpack_str(value) + b"\x91\x90" + _msgpack_str("/temp"),
+        "unknown variant `<redacted>`, expected `IcechunkSession`",
+    ),
+    "session-bytes": (
+        lambda value: (
+            b"\x92\x81"
+            + _msgpack_str("IcechunkSession")
+            + b"\x91"
+            + _msgpack_str(value)
+            + _msgpack_str("/temp")
+        ),
+        'invalid type: string "<redacted>", expected a sequence',
+    ),
+}
+
+
+@pytest.mark.parametrize("value", STATE_SECRETS + tuple(HOSTILE_SECRETS.values()))
+@pytest.mark.parametrize("place", CORRUPT_STATES)
+def test_a_value_in_a_corrupt_pickle_state_is_redacted(place: str, value: str) -> None:
+    """The outer state of a pickled array does not decode, and serde quotes
+    the value it rejects there: the error still says what failed, without the
+    value (#274), as the error for the session bytes inside does (#262)."""
+    state, serde_text = CORRUPT_STATES[place]
+    with pytest.raises(ValueError) as excinfo:
+        _reopen_array_handle(state(value))
+    message = str(excinfo.value)
+    assert message.startswith("rustytree: corrupt ZarrsArrayHandle pickle state. ")
+    assert "have the same rustytree version" in message
+    assert message.endswith("Original error: " + serde_text)
+    text = _all_text_of(excinfo.value)
+    for secret in STATE_SECRETS + HALVES + ("X-Amz-Signature", "deadbeef"):
+        assert secret not in text
+
+
+def test_a_corrupt_pickle_state_that_quotes_no_value_is_shown_whole() -> None:
+    with pytest.raises(ValueError) as excinfo:
+        _reopen_array_handle(b"\x92\x81")
+    message = str(excinfo.value)
+    assert message.startswith("rustytree: corrupt ZarrsArrayHandle pickle state. ")
+    assert "<redacted>" not in message
