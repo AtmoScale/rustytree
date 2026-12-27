@@ -1,5 +1,5 @@
 //! The `numcodecs.fixedscaleoffset` filter, decoded as numcodecs decodes it
-//! (#281, #284, #285, #302).
+//! (#281, #284, #285, #301, #302).
 //!
 //! An element is stored as `round((x - offset) * scale)` and decoded as
 //! `stored / scale + offset`, converted to the array's dtype. [`register`]
@@ -23,14 +23,14 @@ use std::sync::{Arc, Once};
 
 use zarrs::array::codec::api::{
     ArrayBytes, ArrayCodecTraits, ArrayToArrayCodecTraits, Codec, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecRuntimePluginV3, CodecTraits, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, register_codec_v3,
+    CodecOptions, CodecRuntimePluginV3, CodecSpecificOptions, CodecTraits,
+    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, register_codec_v3,
 };
 use zarrs::array::codec::{
-    FixedScaleOffsetCodec, FixedScaleOffsetCodecConfigurationNumcodecsF64,
+    CodecChain, FixedScaleOffsetCodec, FixedScaleOffsetCodecConfigurationNumcodecsF64,
     FixedScaleOffsetDataTypeExt, FixedScaleOffsetElementType as ElementType,
 };
-use zarrs::array::{ChunkShape, DataType, FillValue};
+use zarrs::array::{Array, ArrayShardedExt, ChunkShape, DataType, FillValue};
 use zarrs::metadata::Configuration;
 use zarrs::metadata::v3::MetadataV3;
 use zarrs::plugin::{ExtensionAliasesV3, ExtensionName, PluginCreateError, ZarrVersion};
@@ -50,6 +50,53 @@ pub(crate) fn register() {
     });
 }
 
+/// The fill value of an array, given to every filter in its codecs (#301).
+/// zarrs hands a filter the fill value that the filter before it converted,
+/// which is another one if that filter's stored type cannot hold it.
+///
+/// Right as long as zarrs supports no codec that changes the fill value for the
+/// filters after it, as zarr-python's `scale_offset` and `cast_value` do.
+#[derive(Clone, Debug)]
+struct ArrayFillValue {
+    element: ElementType,
+    value: FillValue,
+}
+
+impl ArrayFillValue {
+    /// `None` for an array whose filters do not need it: only a sharding codec
+    /// uses the encoded fill value, and no filter takes a dtype without an
+    /// [`ElementType`].
+    fn options<S: ?Sized>(array: &Array<S>) -> Option<CodecSpecificOptions> {
+        if !array.is_sharded() {
+            return None;
+        }
+        let element = element_type(array.data_type()).ok()?;
+        let value = array.fill_value().clone();
+        Some(CodecSpecificOptions::default().with_option(Self { element, value }))
+    }
+}
+
+/// `array`, with its fill value known to every filter in its codecs. Every
+/// array has to go through this once it is made from its metadata.
+pub(crate) fn with_fill_value<S: ?Sized>(array: Array<S>) -> Array<S> {
+    match ArrayFillValue::options(&array) {
+        Some(options) => array.with_codec_specific_options(&options),
+        None => array,
+    }
+}
+
+/// `codecs`, made from a part of the metadata of `array`, as
+/// [`with_fill_value`] makes the array's own.
+pub(crate) fn codecs_with_fill_value<S: ?Sized>(
+    codecs: CodecChain,
+    array: &Array<S>,
+) -> CodecChain {
+    match ArrayFillValue::options(array) {
+        Some(options) => codecs.with_codec_specific_options(&options),
+        None => codecs,
+    }
+}
+
 /// [`NativeFixedScaleOffset`], or zarrs's codec for a dtype that
 /// [`numpy_type`] does not know, which zarrs refuses.
 fn create(metadata: &MetadataV3) -> Result<Codec, PluginCreateError> {
@@ -66,6 +113,7 @@ fn create(metadata: &MetadataV3) -> Result<Codec, PluginCreateError> {
             offset,
             scale,
             decoded,
+            array_fill_value: None,
         }),
         None => Arc::new(zarrs),
     }))
@@ -123,13 +171,15 @@ fn numpy_type(dtype: &str) -> Option<ElementType> {
 }
 
 /// zarrs's codec, but for the decoded values and the encoded fill value.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct NativeFixedScaleOffset {
     zarrs: FixedScaleOffsetCodec,
     offset: f64,
     scale: f64,
     /// The type of a decoded element, from the configuration's `dtype`.
     decoded: ElementType,
+    /// `None` until [`with_fill_value`] sets it.
+    array_fill_value: Option<ArrayFillValue>,
 }
 
 impl NativeFixedScaleOffset {
@@ -195,6 +245,19 @@ impl ArrayToArrayCodecTraits for NativeFixedScaleOffset {
         self
     }
 
+    fn with_codec_specific_options(
+        self: Arc<Self>,
+        options: &CodecSpecificOptions,
+    ) -> Arc<dyn ArrayToArrayCodecTraits> {
+        match options.get_option::<ArrayFillValue>() {
+            Some(fill_value) => Arc::new(Self {
+                array_fill_value: Some(fill_value.clone()),
+                ..Arc::unwrap_or_clone(self)
+            }),
+            None => self,
+        }
+    }
+
     fn encoded_data_type(&self, decoded_data_type: &DataType) -> Result<DataType, CodecError> {
         self.zarrs.encoded_data_type(decoded_data_type)
     }
@@ -208,21 +271,27 @@ impl ArrayToArrayCodecTraits for NativeFixedScaleOffset {
             .decoded_partial_decode_granularity(decoded_shape, encoded_granularity)
     }
 
-    /// The fill value itself, converted to the encoded type. zarr-python does
-    /// not apply the filter to it, which shows where this filter comes before
-    /// a sharding codec: an inner chunk whose encoded elements all equal the
-    /// fill value is not stored, and is decoded from it.
+    /// The fill value of the array, converted to the encoded type. zarr-python
+    /// does not apply the filter to it, which shows where this filter comes
+    /// before a sharding codec: an inner chunk whose encoded elements all equal
+    /// the fill value is not stored, and is decoded from it.
+    ///
+    /// Not `fill_value` converted, which a filter before this one may have
+    /// changed (#301): zarr-python keeps the array's own along the chain. The
+    /// result is of the encoded type, so the stages between two filters are
+    /// consistent too.
     fn encoded_fill_value(
         &self,
         data_type: &DataType,
         fill_value: &FillValue,
     ) -> Result<FillValue, CodecError> {
         let encoded = self.encoded_type(data_type)?;
-        fill_value_as(encoded, self.decoded, fill_value.as_ne_bytes()).ok_or_else(|| {
-            CodecError::Other(format!(
-                "{NAME}: the fill value is not of type {data_type:?}"
-            ))
-        })
+        let (from, value) = match &self.array_fill_value {
+            Some(array) => (array.element, &array.value),
+            None => (self.decoded, fill_value),
+        };
+        fill_value_as(encoded, from, value.as_ne_bytes())
+            .ok_or_else(|| CodecError::Other(format!("{NAME}: the fill value is not a {from:?}")))
     }
 
     fn encode<'a>(
@@ -386,9 +455,6 @@ fn to_u64(value: f64) -> u64 {
 /// type (NaN, or 300 for `int8`) zarr-python fails to read an inner chunk that
 /// was left out. This does not fail: zarrs asks for the fill value even if no
 /// inner chunk is left out.
-///
-/// With a chain of these filters zarrs converts the fill value once for each,
-/// where zarr-python converts it once, to the last stored type (#301).
 fn fill_value_as(to: ElementType, from: ElementType, bytes: &[u8]) -> Option<FillValue> {
     let value: f64 = match from {
         ElementType::F32 => f32::from_ne_bytes(bytes.try_into().ok()?).into(),
@@ -438,6 +504,8 @@ fn integer_as(to: ElementType, value: i128) -> FillValue {
 
 #[cfg(test)]
 mod tests {
+    use zarrs::storage::store::MemoryStore;
+
     use super::*;
 
     /// The codec zarrs creates for a filter from `dtype` to `<i2`.
@@ -449,15 +517,19 @@ mod tests {
         dtype: &str,
         astype: &str,
     ) -> Result<Arc<dyn ArrayToArrayCodecTraits>, PluginCreateError> {
-        let metadata = format!(
-            r#"{{"name": "{NAME}", "configuration":
-                {{"offset": 0, "scale": 0.4, "dtype": "{dtype}", "astype": "{astype}"}}}}"#
-        );
+        let metadata = filter(dtype, astype);
         let metadata: MetadataV3 = serde_json::from_str(&metadata).expect("valid metadata");
         match Codec::from_metadata(&metadata)? {
             Codec::ArrayToArray(codec) => Ok(codec),
             other => panic!("not an array to array codec: {other:?}"),
         }
+    }
+
+    fn filter(dtype: &str, astype: &str) -> String {
+        format!(
+            r#"{{"name": "{NAME}", "configuration":
+                {{"offset": 0, "scale": 0.4, "dtype": "{dtype}", "astype": "{astype}"}}}}"#
+        )
     }
 
     /// Every dtype zarrs has this filter for.
@@ -605,6 +677,85 @@ mod tests {
         // Bytes of another size than the dtype's.
         assert_eq!(fill_value_as(F64, F64, &[0; 4]), None);
         assert_eq!(fill_value_as(F64, F32, &[0; 8]), None);
+    }
+
+    /// Codecs of `filters` and then shards of 2 inner chunks of `inner`.
+    fn before_shards(filters: &[String], chunk: u64, inner: &str) -> String {
+        let sharding = format!(
+            r#"{{"name": "sharding_indexed", "configuration": {{"chunk_shape": [{chunk}],
+                "codecs": [{inner}], "index_codecs": [{BYTES}], "index_location": "end"}}}}"#
+        );
+        [filters, &[sharding]].concat().join(",")
+    }
+
+    const BYTES: &str = r#"{"name": "bytes", "configuration": {"endian": "little"}}"#;
+
+    fn array(data_type: &str, fill_value: &str, codecs: &str) -> Array<MemoryStore> {
+        register();
+        let metadata = format!(
+            r#"{{"zarr_format": 3, "node_type": "array", "shape": [8], "data_type": "{data_type}",
+                "chunk_grid": {{"name": "regular", "configuration": {{"chunk_shape": [8]}}}},
+                "chunk_key_encoding": {{"name": "default"}}, "fill_value": {fill_value},
+                "codecs": [{codecs}]}}"#
+        );
+        let metadata = serde_json::from_str(&metadata).expect("valid metadata");
+        let store = Arc::new(MemoryStore::new());
+        with_fill_value(Array::new_with_metadata(store, "/a", metadata).expect("array builds"))
+    }
+
+    /// The fill value of `array` after each filter of `codecs`, as zarrs asks
+    /// for it.
+    fn encoded_fill_values(array: &Array<MemoryStore>, codecs: &CodecChain) -> Vec<FillValue> {
+        let mut data_type = array.data_type().clone();
+        let mut fill_value = array.fill_value().clone();
+        let filters = codecs.array_to_array_codecs().iter();
+        filters
+            .map(|filter| {
+                fill_value = filter
+                    .encoded_fill_value(&data_type, &fill_value)
+                    .expect("a fill value");
+                data_type = filter.encoded_data_type(&data_type).expect("supported");
+                fill_value.clone()
+            })
+            .collect()
+    }
+
+    /// 300 is 44 as `uint8`: the filters after it convert 300 (#301).
+    #[test]
+    fn every_filter_of_a_chain_converts_the_fill_value_of_the_array() {
+        let filters = [
+            filter("<f8", "|u1"),
+            r#"{"name": "transpose", "configuration": {"order": [0]}}"#.to_owned(),
+            filter("|u1", "<i2"),
+            filter("<i2", "<f4"),
+        ];
+        let array = array("float64", "300.5", &before_shards(&filters, 4, BYTES));
+        assert_eq!(
+            encoded_fill_values(&array, &array.codecs()),
+            [44u8.into(), 44u8.into(), 300i16.into(), 300.5f32.into()]
+        );
+    }
+
+    /// The filters are in every inner chunk, before shards again.
+    #[test]
+    fn filters_inside_a_shard_know_the_fill_value_of_the_array() {
+        let filters = [filter("<i4", "|u1"), filter("|u1", "<i2")];
+        let inner = before_shards(&filters, 2, BYTES);
+        let array = array("int32", "300", &before_shards(&[], 4, &inner));
+        let shards = crate::shards::Shards::new(&array).expect("a sharded array");
+        assert_eq!(
+            encoded_fill_values(&array, shards.inner_codecs()),
+            [44u8.into(), 300i16.into()]
+        );
+    }
+
+    #[test]
+    fn an_array_whose_filters_do_not_need_the_fill_value_is_left_as_it_is() {
+        let filters = [filter("<i4", "<i2"), BYTES.to_owned()].join(",");
+        assert!(ArrayFillValue::options(&array("int32", "300", &filters)).is_none());
+        let sharded = before_shards(&[], 4, BYTES);
+        assert!(ArrayFillValue::options(&array("bool", "true", &sharded)).is_none());
+        assert!(ArrayFillValue::options(&array("int32", "300", &sharded)).is_some());
     }
 
     /// An owned buffer is reused where the element sizes allow it, with the

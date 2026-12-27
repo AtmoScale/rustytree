@@ -51,6 +51,7 @@ use crate::array::{
 use crate::chunk_tasks::Decoder;
 use crate::dtype_dispatch::for_each_supported_dtype;
 use crate::error::{Result, RustytreeError};
+use crate::fixed_scale_offset::with_fill_value;
 use crate::glob::GlobPredicate;
 use crate::node::{EagerElements, NodeData, VarMeta};
 use crate::node_location::{
@@ -1309,7 +1310,7 @@ fn build_var_meta_from_snapshot(
     budget.admit(&metadata, array_path)?;
 
     let (array_store, at) = locate(store, array_path);
-    let array = Array::new_with_metadata(array_store, at, metadata).map_err(|err| {
+    let array = new_array(array_store, at, metadata).map_err(|err| {
         RustytreeError::Other(format!(
             "icechunk: failed to construct Array from snapshot for {array_path}: {err}"
         ))
@@ -1425,6 +1426,16 @@ fn clone_attrs(
     map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
+/// The array at `at` of `store` with `metadata`, whose filters know its fill
+/// value ([`with_fill_value`]).
+fn new_array(
+    store: AsyncReadableListableStorage,
+    at: &str,
+    metadata: ArrayMetadata,
+) -> std::result::Result<Array<dyn AsyncReadableListableStorageTraits>, ArrayCreateError> {
+    Array::new_with_metadata(store, at, metadata).map(with_fill_value)
+}
+
 /// Build one array from `metadata`, which its group's listing read from the
 /// store or consolidated metadata gave, with no request, and project it
 /// into a `VarMeta`. It fails as
@@ -1443,8 +1454,8 @@ fn array_from_metadata(
         .and_then(|_| validate_array_metadata(&metadata))
         .map_err(|err| array_open_err(&array_path, &err))?;
     budget.admit(&metadata, &array_path)?;
-    let array = Array::new_with_metadata(array_store, at, metadata)
-        .map_err(|err| array_open_err(&array_path, &err))?;
+    let array =
+        new_array(array_store, at, metadata).map_err(|err| array_open_err(&array_path, &err))?;
     var_meta_of(array_path, array)
 }
 
@@ -1485,7 +1496,7 @@ pub(crate) async fn open_array(
     validate_array_metadata(&metadata).map_err(&on_error)?;
     // One array: its own bound alone, with no budget to draw on.
     check_chunk_grid(&metadata).map_err(|refusal| chunk_grid_err(path, refusal))?;
-    Array::new_with_metadata(store, at, metadata).map_err(on_error)
+    new_array(store, at, metadata).map_err(on_error)
 }
 
 /// The error of an array the vanilla walk could not open.
