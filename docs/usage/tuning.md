@@ -228,7 +228,23 @@ The cost is paid once per process, and both forms give the same result (with
 
 ## Faster opens of a large tree
 
-On a tree of hundreds of groups, pass these two keywords together:
+On a tree of hundreds of groups, these two keywords together usually open faster. First
+check that your store is not one of these:
+
+- **Child groups store their own copy of an ancestor's dimension coordinate**, for example
+  because the store was written group by group with `ds.to_zarr(group=...)`. Then
+  `lazy_indexes=True` can be much slower than a default open: the copies are read at open,
+  one at a time. With 32 such groups and 60 ms per request (a local S3 stand-in), the open
+  took 2.10 s with both keywords and 0.37 s by default, and it grows with the number of
+  groups. Time both opens on your store.
+- **A group has a variable named like an ancestor's dimension coordinate, on other
+  dimensions** (a *shadowed* coordinate). Then keep the default
+  `create_default_indexes=True`. Without it the groups below have no labels for that
+  dimension, and `.sel` by that name with an integer selects by position, without an error.
+  `engine="zarr"` does the same with that keyword.
+
+[Two kinds of store to check first](lazy.md#two-kinds-of-store-to-check-first) has an
+example of each. The public KLOT store is neither:
 
 ```python
 import xarray as xr
@@ -243,11 +259,13 @@ tree = xr.open_datatree(
 )
 ```
 
-- `lazy_indexes=True` (rustytree) opens without reading the dimension coordinates. Each is
-  read when it is first used. On this store, that takes the open from 3.76 s to 1.48 s.
-- `create_default_indexes=False` (xarray) skips a pass that rebuilds the whole tree and,
-  with `lazy_indexes=True`, finds nothing to index. It saves another 0.13 s here. rustytree
-  cannot skip the pass for you: xarray does not hand this keyword to the engine.
+- `lazy_indexes=True` (rustytree) leaves the dimension coordinates unread at open, except the
+  copies above. Each is read when it is first used. On KLOT, that takes the open from 3.76 s
+  to 1.48 s.
+- `create_default_indexes=False` (xarray) skips a pass that rebuilds the whole tree. With
+  `lazy_indexes=True` that pass has nothing to index, except a shadowed coordinate. Skipping
+  it saves another 0.13 s on KLOT. rustytree cannot skip the pass for you: xarray does not
+  hand this keyword to the engine.
 
 Do not pass `create_default_indexes=False` alone: the tree then has no indexes at all, and
 the coordinates are still read. [Lazy indexes](lazy.md#lazy-indexes-lazy_indexestrue) says
