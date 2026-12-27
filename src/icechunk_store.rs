@@ -217,7 +217,7 @@ fn open_error(
 
 /// `text` with every occurrence of each non-empty string of `secrets`
 /// replaced by `<redacted>`.
-fn redact_secrets(text: &str, secrets: &[String]) -> String {
+pub(crate) fn redact_secrets(text: &str, secrets: &[String]) -> String {
     secrets
         .iter()
         .filter(|secret| !secret.is_empty())

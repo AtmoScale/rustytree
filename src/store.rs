@@ -664,10 +664,21 @@ pub(crate) fn build_vanilla_s3(
         builder = apply_s3_option(builder, key, value)?;
     }
 
+    // The keys the store signs with, from `options` or the environment: a
+    // server can repeat them in the body of a refusal, which `object_store`
+    // puts in its error (#314).
+    let secrets = {
+        use object_store::aws::AmazonS3ConfigKey::{AccessKeyId, SecretAccessKey, Token};
+        [AccessKeyId, SecretAccessKey, Token]
+            .iter()
+            .filter_map(|key| builder.get_config_value(key))
+            .collect()
+    };
     let store = builder.build().map_err(|err| {
         RustytreeError::Other(format!("failed to build S3 store for {url}: {err}"))
     })?;
-    Ok(remote_store(Arc::new(store), prefix))
+    let store = remote_store(Arc::new(store), prefix);
+    Ok(crate::redacted_store::redacting(store, secrets))
 }
 
 /// The `s3://` URL of a store, as the user would write it.

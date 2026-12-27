@@ -327,6 +327,7 @@ rustytree/
 │   ├── logging.rs            # Opt-in stderr logging of icechunk requests (RUSTYTREE_LOG)
 │   ├── store.rs              # filename_or_obj → AsyncReadableListableStorage
 │   ├── icechunk_store.rs     # icechunk dispatch: unwrap Python Session, open a repository
+│   ├── redacted_store.rs     # A plain s3:// store whose errors do not hold its keys
 │   ├── url.rs                # Parse `s3://` / path inputs
 │   ├── walk.rs               # Async hierarchy walk + glob prune
 │   ├── node_location.rs      # Reading nodes whose names start with `__`

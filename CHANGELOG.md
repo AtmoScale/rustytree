@@ -346,6 +346,30 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   glob keyword is `group_filter=`, the `storage_options` keys and the URL
   schemes of plain stores are listed, and the demo notebook command,
   the module map and the KLOT `chunks` warning are corrected or added.
+- No error of an open, of a read or of a pickled array reopened elsewhere
+  shows the userinfo or the query string of a URL, and no error of a plain
+  `s3://` store shows the keys it signs with ([#316], #314). Before, on a
+  plain `s3://` store:
+  - an `endpoint` written as `https://user:pass@host` was printed whole with
+    every request that failed (`Error performing GET
+    http://user:pass@host/bucket/zarr.json ...`);
+  - a server that repeats the request in its refusal had its answer printed
+    as it came: S3 names the access key id of a request whose signature does
+    not match, and its canonical request, which holds the session token.
+
+  And on any store: icechunk printed the location of a virtual chunk that no
+  container can read, a presigned URL included, and rustytree the URL it was
+  asked to open (`unsupported URL scheme ... in https://...?X-Amz-Signature=
+  ...`). Now a URL in a message keeps its scheme, host, port and path, and
+  shows `<redacted>@` for a userinfo and `?<redacted>` for a query string; a
+  name with a `?` in it loses its tail too (`s3://bucket/a?<redacted>`). The
+  keys of a plain `s3://` store, from `storage_options` or from the
+  environment, are `<redacted>` wherever its errors repeat them. Exception
+  types are unchanged, and so are the requests. Not covered: keys the store
+  fetches while it runs (an instance profile, a web identity token), which
+  rustytree does not know. An icechunk repository on S3 printed none of
+  this: the AWS SDK it reads with prints neither the URL nor the answer. See
+  "What an error message leaves out" in `docs/usage/errors.md`.
 
 ## [0.8.0] - 2026-12-23
 
@@ -3617,3 +3641,4 @@ below.
 [#312]: https://github.com/AtmoScale/rustytree/pull/312
 [#315]: https://github.com/AtmoScale/rustytree/pull/315
 [#313]: https://github.com/AtmoScale/rustytree/pull/313
+[#316]: https://github.com/AtmoScale/rustytree/pull/316

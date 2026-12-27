@@ -183,6 +183,45 @@ A Zarr v2 array at a literal `group=` path is a `KeyError`: see
 
 **Error:** `OSError`.
 
+## What an error message leaves out
+
+No message holds a credential that rustytree knows of. Three rules apply to the errors of an open, of a read and of a pickled array reopened elsewhere (a Dask worker): to the text of the exception, its `repr`, its `args` and its pickled form (#262, #313, #314).
+
+### URLs: no userinfo, no query string
+
+**Condition:** A message that holds a URL: the URL of a request that failed on a plain `s3://` store (`object_store` prints it, with the `endpoint` of `storage_options`), the location of an icechunk virtual chunk that no container can read, the URL rustytree was asked to open, a URL in the body of a server's answer.
+
+**Message:** Scheme, host, port and path stay. The userinfo becomes `<redacted>@` and the query string `?<redacted>`:
+
+```text
+https://user:pass@host:9000/bucket/key?X-Amz-Signature=...  ->  https://<redacted>@host:9000/bucket/key?<redacted>
+```
+
+So an endpoint written as `https://user:pass@host` and a presigned or SAS URL are never shown whole. The rule does not parse the text:
+
+- A URL is a run of characters without whitespace that holds `://`. The text after a space is not part of it: a real URL has none, it is percent-encoded.
+- The userinfo is what stands between `://` and the last `@` before the next `/`, `?` or `#`. An `@` in the path stays (`s3://bucket/a@b`).
+- The query string is everything from the first `?` to the end of the run, a fragment included. A name with a `?` in it loses its tail too: a missing `s3://bucket/a?b/zarr.json` is shown as `s3://bucket/a?<redacted>`.
+- A fragment (`#...`) with no `?` before it stays.
+
+### Keys of a plain `s3://` store
+
+**Condition:** A plain `s3://` store whose requests are signed with keys from `storage_options` (`access_key_id`, `secret_access_key`, `session_token`) or from the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`), and a request the server refuses. `object_store` puts the body of the answer in its error, and a server can repeat the request there: S3 names the access key id of a request whose signature does not match, and its canonical request, which holds the session token.
+
+**Message:** Each of the three values is replaced by `<redacted>` wherever it stands in an error of that store, on the open and on every read after it; the status and the rest of the body stay, such as `403 Forbidden: <Error><Code>SignatureDoesNotMatch</Code>...<AWSAccessKeyId><redacted></AWSAccessKeyId>`. The values are compared as they were given: a key the server repeats in another encoding is not found. Keys that the store fetches while it runs (an instance profile, a web identity token, a container role) are not known to rustytree and are not replaced.
+
+An icechunk repository opened from its URL has the same rule for the keys of `storage_options` in the errors of the open (#289). The AWS SDK that icechunk reads S3 with prints neither the URL of a request nor the body of an answer (`object store error service error`).
+
+### Values that a decode error quotes
+
+See [Icechunk session that cannot be decoded](#icechunk-session-that-cannot-be-decoded) and [Pickled array whose state cannot be decoded](#pickled-array-whose-state-cannot-be-decoded).
+
+### What is not covered
+
+- A pickled array of a session made with static credentials holds them: the bytes are icechunk's own. See [Credentials](dask.md#credentials--dont-ship-secrets-to-workers).
+- Log lines of other crates. `RUSTYTREE_LOG` prints those of icechunk and rustytree only, unless the value names another crate.
+- A `storage_options` key that is not a known option is named in the `ValueError`: a value written in the place of a key is shown.
+
 ## A glob that matches nothing is not an error
 
 Glob patterns that match no paths return a DataTree with just an

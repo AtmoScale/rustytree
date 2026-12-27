@@ -14,8 +14,13 @@
 //!   - Zarr v2 metadata found in the store -> `NotImplementedError`
 //!   - everything else (catch-all upstream errors) -> `RuntimeError`
 //!
+//! Every message goes through [`redact_urls`] on the way: a URL in it loses
+//! its userinfo and its query string, which can be credentials (#314).
+//!
 //! Concrete `From<UpstreamError>` impls (zarrs, icechunk, `object_store`) land
 //! alongside the modules that introduce those dependencies.
+
+use std::borrow::Cow;
 
 use pyo3::exceptions::{
     PyKeyError, PyNotImplementedError, PyOSError, PyRuntimeError, PyValueError,
@@ -115,7 +120,7 @@ impl RustytreeError {
 
 impl From<RustytreeError> for PyErr {
     fn from(err: RustytreeError) -> Self {
-        let msg = err.to_string();
+        let msg = redact_urls(&err.to_string()).into_owned();
         match err {
             RustytreeError::Io(_) => PyOSError::new_err(msg),
             RustytreeError::NotFound(_) | RustytreeError::NotInConsolidated(_) => {
@@ -331,6 +336,71 @@ fn redact_rejected_value(text: &str) -> String {
         return text.to_owned();
     }
     format!("{before}{quote}<redacted>{quote}{after}{tail}")
+}
+
+/// What a removed part of a message is replaced by.
+const REDACTED: &str = "<redacted>";
+
+/// `text` without the userinfo and the query string of each URL in it
+/// (#314): `https://user:pass@host/key?X-Amz-Signature=...` becomes
+/// `https://<redacted>@host/key?<redacted>`. Scheme, host, port and path
+/// stay. Borrowed when no URL has either.
+///
+/// Both can be credentials: the userinfo of an endpoint (`object_store`
+/// prints the URL of a failed request), the query string of a presigned or
+/// SAS URL (icechunk prints the location of a virtual chunk it cannot read,
+/// and rustytree the URL it was asked to open).
+///
+/// The text is not known to be a URL, so nothing is parsed, and the rules
+/// err on the side of redacting:
+/// - A URL is a run of characters without whitespace that holds `://`. A
+///   real one holds no whitespace, it is percent-encoded.
+/// - An authority starts after each `://` and ends at the next `/`, `?` or
+///   `#`. Its userinfo is what it holds up to its last `@`, so an `@` in the
+///   path is left alone.
+/// - The query string is everything from the first `?` after a `://` to the
+///   end of the run, a fragment or another URL in it included, whatever it
+///   holds: a name with a `?` in it (`s3://bucket/a?b`) loses its tail too. A
+///   fragment with no `?` before it stays.
+pub(crate) fn redact_urls(text: &str) -> Cow<'_, str> {
+    const AUTHORITY_START: &str = "://";
+    let mut redacted = String::new();
+    // `text[..copied]` is in `redacted`, with its URLs redacted.
+    let mut copied = 0;
+    let mut run_start = 0;
+    for piece in text.split_inclusive(char::is_whitespace) {
+        let run = piece.strip_suffix(char::is_whitespace).unwrap_or(piece);
+        if let Some(first) = run.find(AUTHORITY_START) {
+            let query = run[first..].find('?').map(|at| first + at);
+            let before_query = &run[..query.unwrap_or(run.len())];
+            // The matches do not overlap and each authority ends before the
+            // next one starts, so the run is gone over once: the cost is
+            // linear in the text, however many `://` it holds.
+            for (at, _) in before_query[first..].match_indices(AUTHORITY_START) {
+                let start = first + at + AUTHORITY_START.len();
+                let authority = before_query[start..]
+                    .split(['/', '#'])
+                    .next()
+                    .unwrap_or_default();
+                if let Some(userinfo_end) = authority.rfind('@') {
+                    redacted.push_str(&text[copied..run_start + start]);
+                    redacted.push_str(REDACTED);
+                    copied = run_start + start + userinfo_end;
+                }
+            }
+            if let Some(query) = query {
+                redacted.push_str(&text[copied..=run_start + query]);
+                redacted.push_str(REDACTED);
+                copied = run_start + run.len();
+            }
+        }
+        run_start += piece.len();
+    }
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    redacted.push_str(&text[copied..]);
+    Cow::Owned(redacted)
 }
 
 // Cross-FFI behaviour (the `From<RustytreeError> for PyErr` impl mapping each
@@ -729,5 +799,214 @@ mod tests {
         let raw = undecodable(&[0x92, 0x81]);
         assert!(!raw.contains(['`', '"']), "{raw}");
         assert!(corrupt_pickle_state(&raw).ends_with(&format!("Original error: {raw}")));
+    }
+
+    #[test]
+    fn redact_urls_drops_userinfo_and_query_and_keeps_the_rest() {
+        for (text, want) in [
+            // The texts of #314, as the libraries print them.
+            (
+                "Error performing GET http://user:pass@127.0.0.1:9000/bucket/p/zarr.json in 1.4ms \
+                 - Server returned non-2xx status code: 403 Forbidden: <Error/>",
+                "Error performing GET http://<redacted>@127.0.0.1:9000/bucket/p/zarr.json in 1.4ms \
+                 - Server returned non-2xx status code: 403 Forbidden: <Error/>",
+            ),
+            (
+                "no virtual chunk container can handle the chunk location \
+                 (https://host/o.bin?X-Amz-Signature=deadbeef&X-Amz-Credential=AKIAFAKE), edit",
+                "no virtual chunk container can handle the chunk location \
+                 (https://host/o.bin?<redacted> edit",
+            ),
+            (
+                "unsupported URL scheme `https://` in https://u:p@h/s.zarr?sig=deadbeef; rustytree",
+                "unsupported URL scheme `https://` in https://<redacted>@h/s.zarr?<redacted> rustytree",
+            ),
+            // Each part alone, and at the end of the text.
+            ("s3://key:secret@bucket", "s3://<redacted>@bucket"),
+            ("s3://key:secret@bucket/a/b", "s3://<redacted>@bucket/a/b"),
+            (
+                "https://h/p?sv=2024&sig=dead%2Fbeef",
+                "https://h/p?<redacted>",
+            ),
+            ("https://h?sig=deadbeef", "https://h?<redacted>"),
+            // Redacted though it is no secret: the container of an `abfs` URL.
+            (
+                "abfs://container@account.dfs.core.windows.net/p",
+                "abfs://<redacted>@account.dfs.core.windows.net/p",
+            ),
+            // Several `?`, a `#` and a URL inside the query string.
+            (
+                "https://h/p?a=1?b=2#f?c=3 after",
+                "https://h/p?<redacted> after",
+            ),
+            (
+                "https://h/p?next=https://u:p@h2/q?sig=1 after",
+                "https://h/p?<redacted> after",
+            ),
+            (
+                "https://h/p#frag?sig=deadbeef",
+                "https://h/p#frag?<redacted>",
+            ),
+            // An IPv6 host, with and without a userinfo.
+            (
+                "http://user:pass@[::1]:9000/b/k",
+                "http://<redacted>@[::1]:9000/b/k",
+            ),
+            (
+                "http://[2001:db8::1]:9000/b/k?sig=1",
+                "http://[2001:db8::1]:9000/b/k?<redacted>",
+            ),
+            // Several `@` in the authority: the host is what follows the last.
+            ("http://a@b:c@host/p", "http://<redacted>@host/p"),
+            // Percent-encoding stays as it is, in the userinfo too.
+            (
+                "http://us%40er:pa%3Ass@h/a%20b?x=%3F",
+                "http://<redacted>@h/a%20b?<redacted>",
+            ),
+            // Several URLs, on several lines.
+            (
+                "first http://u:p@a/x?s=1\nsecond <Resource>http://b/y?s=2</Resource>\n\tthird s3://c/z",
+                "first http://<redacted>@a/x?<redacted>\nsecond <Resource>http://b/y?<redacted>\n\tthird s3://c/z",
+            ),
+            // A `?` before the URL is not its query string.
+            (
+                "x?u=https://user:pass@host/k?sig=abc after",
+                "x?u=https://<redacted>@host/k?<redacted> after",
+            ),
+            ("a?b://u:p@c", "a?b://<redacted>@c"),
+            // No scheme before `://`, and one after the other.
+            ("://u:p@h/p", "://<redacted>@h/p"),
+            ("a://b://u:p@h", "a://b://<redacted>@h"),
+            // Already redacted text does not change.
+            (
+                "http://<redacted>@h/p?<redacted>",
+                "http://<redacted>@h/p?<redacted>",
+            ),
+        ] {
+            assert_eq!(redact_urls(text), want, "{text}");
+            assert_eq!(redact_urls(want), want, "a second pass of {text}");
+        }
+    }
+
+    #[test]
+    fn redact_urls_leaves_text_without_userinfo_or_query_as_it_is() {
+        for text in [
+            "",
+            "://",
+            "upstream failure",
+            "not found: group /g not found in store s3://bucket/a/b: no object s3://bucket/a/b/zarr.json",
+            // An `@` in the path, or after the URL, is not a userinfo.
+            "s3://bucket/a@b/c",
+            "http://host:9000/user:pass@x/y",
+            "http://host/#frag@x",
+            "s3://bucket/key failed for user@example.com",
+            // Not URLs: a `@`, a `?` or a `//` alone.
+            "mail user@example.com about pass:word@host?",
+            "is it a?b=c or //user:pass@host/p?q",
+            "a?b://c",
+            "file:/abs/path?x and C:\\dir\\file?x",
+            // A fragment with no query string before it.
+            "see https://icechunk.io/en/stable/virtual/#containers, edit",
+            "Error performing GET http://127.0.0.1:9000/bucket/p/zarr.json in 1.4ms",
+        ] {
+            assert!(
+                matches!(redact_urls(text), Cow::Borrowed(same) if same == text),
+                "{text}"
+            );
+        }
+    }
+
+    /// A userinfo and a query string hold any character but whitespace:
+    /// nothing of either is left, whatever it is.
+    #[test]
+    fn redact_urls_leaves_nothing_of_a_hostile_secret() {
+        const MARK: &str = "Zq9XkP2m";
+        let long = MARK.repeat(100_000);
+        for filler in [
+            "",
+            ":",
+            "@",
+            "@@",
+            "?",
+            "#",
+            "&",
+            "=",
+            "%40",
+            "://",
+            "`",
+            "\"",
+            "'",
+            "<",
+            ">",
+            ")",
+            ",",
+            ";",
+            "\\",
+            "\u{e9}",
+            "\u{65e5}",
+            "\0",
+            "<redacted>",
+            "?<redacted>",
+            &long,
+        ] {
+            let secret = format!("{MARK}{filler}{MARK}");
+            let text = format!("GET https://host/path?sig={secret} failed");
+            let query = redact_urls(&text);
+            assert_eq!(
+                query, "GET https://host/path?<redacted> failed",
+                "{filler:?}"
+            );
+            // A `/`, `?` or `#` ends the authority, so a userinfo holds none.
+            if !filler.contains(['/', '?', '#']) {
+                let text = format!("GET https://{secret}@host/path failed");
+                let userinfo = redact_urls(&text);
+                assert_eq!(
+                    userinfo, "GET https://<redacted>@host/path failed",
+                    "{filler:?}"
+                );
+            }
+        }
+    }
+
+    /// The limits the function documents, pinned: a URL ends at whitespace,
+    /// and a userinfo at the first `/`, `?` or `#`. No URL that a client
+    /// accepts holds one of them unencoded there.
+    #[test]
+    fn redact_urls_takes_a_url_to_end_at_whitespace() {
+        assert_eq!(
+            redact_urls("https://h/p?sig=a b"),
+            "https://h/p?<redacted> b"
+        );
+        assert_eq!(redact_urls("https://u:p q@h/p"), "https://u:p q@h/p");
+        assert_eq!(redact_urls("https://u:p/q@h/p"), "https://u:p/q@h/p");
+        assert_eq!(redact_urls("https://u:p#q@h/p"), "https://u:p#q@h/p");
+        assert_eq!(redact_urls("https://u:p?q@h/p"), "https://u:p?<redacted>");
+        // Every whitespace character ends it, not only the ASCII space.
+        for space in ['\t', '\n', '\r', '\u{a0}', '\u{2028}', '\u{3000}'] {
+            let text = format!("https://h/p?sig=dead{space}https://u:p@h2/q?sig=beef{space}end");
+            let want = format!(
+                "https://h/p?<redacted>{space}https://<redacted>@h2/q?<redacted>{space}end"
+            );
+            assert_eq!(redact_urls(&text), want, "{space:?}");
+        }
+    }
+
+    /// One pass over the text: a long one with many separators and no
+    /// whitespace is not rescanned for each.
+    #[test]
+    fn redact_urls_is_linear_in_a_long_text() {
+        let text = "://a@b?c".repeat(1_000_000);
+        let started = std::time::Instant::now();
+        assert_eq!(redact_urls(&text), "://<redacted>@b?<redacted>");
+        let many = "http://u:p@h/k?s=1 ".repeat(200_000);
+        assert_eq!(
+            redact_urls(&many),
+            "http://<redacted>@h/k?<redacted> ".repeat(200_000)
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 }
