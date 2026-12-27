@@ -364,11 +364,17 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   shows `<redacted>@` for a userinfo and `?<redacted>` for a query string; a
   name with a `?` in it loses its tail too (`s3://bucket/a?<redacted>`). The
   keys of a plain `s3://` store, from `storage_options` or from the
-  environment, are `<redacted>` wherever its errors repeat them. Exception
+  environment (a customer encryption key, `AWS_SSE_CUSTOMER_KEY_BASE64`,
+  included), are `<redacted>` wherever its errors repeat them. A password
+  with a `/` in it that was written into a URL without encoding
+  (`s3://KEY:sec/ret@bucket`) is redacted too, with what follows it up to the
+  `@`; the exception of a session's credentials callback, which icechunk
+  logs, has its URLs redacted. Exception
   types are unchanged, and so are the requests. Not covered: keys the store
   fetches while it runs (an instance profile, a web identity token), which
-  rustytree does not know. An icechunk repository on S3 printed none of
-  this: the AWS SDK it reads with prints neither the URL nor the answer. See
+  rustytree does not know, and a key the server repeats in another encoding.
+  An icechunk repository on S3 printed neither the URL of a request nor the
+  answer of the server: the AWS SDK it reads with prints neither. See
   "What an error message leaves out" in `docs/usage/errors.md`.
 
 ## [0.8.0] - 2026-12-23

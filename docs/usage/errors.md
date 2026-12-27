@@ -201,14 +201,16 @@ So an endpoint written as `https://user:pass@host` and a presigned or SAS URL ar
 
 - A URL is a run of characters without whitespace that holds `://`. The text after a space is not part of it: a real URL has none, it is percent-encoded.
 - The userinfo is what stands between `://` and the last `@` before the next `/`, `?` or `#`. An `@` in the path stays (`s3://bucket/a@b`).
+- A password with a `/` or a `#` in it that was not percent-encoded (an AWS secret key often holds a `/`) makes a URL that does not parse, and the error that says so prints it. So when a `:` stands before the first `/` and an `@` after it, everything from `://` to the last `@` before the query string is taken for the userinfo: `s3://KEY:sec/ret@bucket/p` is shown as `s3://<redacted>@bucket/p`. The cost: `http://host:9000/bucket/a@b` is shown as `http://<redacted>@b`.
+- Where no `@` follows and what stands after the `:` is not a port number, the host is redacted whole: `s3://KEY:sec`, what is left of such a URL cut at its `/`, is shown as `s3://<redacted>`.
 - The query string is everything from the first `?` to the end of the run, a fragment included. A name with a `?` in it loses its tail too: a missing `s3://bucket/a?b/zarr.json` is shown as `s3://bucket/a?<redacted>`.
 - A fragment (`#...`) with no `?` before it stays.
 
 ### Keys of a plain `s3://` store
 
-**Condition:** A plain `s3://` store whose requests are signed with keys from `storage_options` (`access_key_id`, `secret_access_key`, `session_token`) or from the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`), and a request the server refuses. `object_store` puts the body of the answer in its error, and a server can repeat the request there: S3 names the access key id of a request whose signature does not match, and its canonical request, which holds the session token.
+**Condition:** A plain `s3://` store whose requests are signed with keys from `storage_options` (`access_key_id`, `secret_access_key`, `session_token`) or from the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`), or that sends a customer encryption key (`AWS_SSE_CUSTOMER_KEY_BASE64`), and a request the server refuses. `object_store` puts the body of the answer in its error, and a server can repeat the request there: S3 names the access key id of a request whose signature does not match, and its canonical request, which holds the session token.
 
-**Message:** Each of the three values is replaced by `<redacted>` wherever it stands in an error of that store, on the open and on every read after it; the status and the rest of the body stay, such as `403 Forbidden: <Error><Code>SignatureDoesNotMatch</Code>...<AWSAccessKeyId><redacted></AWSAccessKeyId>`. The values are compared as they were given: a key the server repeats in another encoding is not found. Keys that the store fetches while it runs (an instance profile, a web identity token, a container role) are not known to rustytree and are not replaced.
+**Message:** Each of these values is replaced by `<redacted>` wherever it stands in an error of that store, on the open and on every read after it, the longest first; the status and the rest of the body stay, such as `403 Forbidden: <Error><Code>SignatureDoesNotMatch</Code>...<AWSAccessKeyId><redacted></AWSAccessKeyId>`. The values are compared as they were given: a key the server repeats in another encoding (hex, percent-encoded) is not found. A key that is also an ordinary word is replaced wherever that word stands: with the keys `test` and `test` of LocalStack, a key named `p/test/zarr.json` is shown as `p/<redacted>/zarr.json`. Keys that the store fetches while it runs (an instance profile, a web identity token, a container role) are not known to rustytree and are not replaced.
 
 An icechunk repository opened from its URL has the same rule for the keys of `storage_options` in the errors of the open (#289). The AWS SDK that icechunk reads S3 with prints neither the URL of a request nor the body of an answer (`object store error service error`).
 
@@ -219,7 +221,7 @@ See [Icechunk session that cannot be decoded](#icechunk-session-that-cannot-be-d
 ### What is not covered
 
 - A pickled array of a session made with static credentials holds them: the bytes are icechunk's own. See [Credentials](dask.md#credentials--dont-ship-secrets-to-workers).
-- Log lines of other crates. `RUSTYTREE_LOG` prints those of icechunk and rustytree only, unless the value names another crate.
+- Log lines. The rules above are for exceptions: `RUSTYTREE_LOG` prints the lines of icechunk and rustytree (and of another crate only if the value names it) as they come. One text in them is rustytree's own and has its URLs redacted: the exception of a session's credentials callback, which icechunk logs as `Cannot load credentials`.
 - A `storage_options` key that is not a known option is named in the `ValueError`: a value written in the place of a key is shown.
 
 ## A glob that matches nothing is not an error

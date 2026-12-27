@@ -8,10 +8,11 @@
 //! is wrapped in [`redacting`], so every error it returns, on the open and
 //! on each read after it, has them replaced by `<redacted>`, by the function
 //! the open of an icechunk repository by URL uses
-//! ([`crate::icechunk_store::redact_secrets`]).
+//! ([`crate::error::redact_secrets`]).
 //!
-//! The store holds the keys only to compare with: they are never serialized,
-//! and nothing here is reached unless a read fails.
+//! The store holds the keys only to compare with: they are never serialized.
+//! Every call to the store passes through here, and hands on what the store
+//! returns; the keys are looked for only in an error.
 
 use std::sync::Arc;
 
@@ -23,7 +24,7 @@ use zarrs_storage::{
     StorePrefix,
 };
 
-use crate::icechunk_store::redact_secrets;
+use crate::error::redact_secrets;
 
 /// `store`, with every string of `secrets` replaced by `<redacted>` in the
 /// errors it returns. `store` itself when there is none to replace.

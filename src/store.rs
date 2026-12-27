@@ -664,21 +664,30 @@ pub(crate) fn build_vanilla_s3(
         builder = apply_s3_option(builder, key, value)?;
     }
 
-    // The keys the store signs with, from `options` or the environment: a
-    // server can repeat them in the body of a refusal, which `object_store`
-    // puts in its error (#314).
-    let secrets = {
-        use object_store::aws::AmazonS3ConfigKey::{AccessKeyId, SecretAccessKey, Token};
-        [AccessKeyId, SecretAccessKey, Token]
-            .iter()
-            .filter_map(|key| builder.get_config_value(key))
-            .collect()
-    };
+    let secrets = s3_secrets(&builder);
     let store = builder.build().map_err(|err| {
         RustytreeError::Other(format!("failed to build S3 store for {url}: {err}"))
     })?;
     let store = remote_store(Arc::new(store), prefix);
     Ok(crate::redacted_store::redacting(store, secrets))
+}
+
+/// The secrets the store of `builder` sends or signs with, from the options
+/// of the open or the environment (an SSE-C key comes from there only): a
+/// server can repeat them in the body of a refusal, which `object_store`
+/// puts in its error (#314). No other key of the builder's configuration
+/// holds one. They are named as the environment names them: `object_store`
+/// exports no type for the SSE-C key.
+fn s3_secrets(builder: &AmazonS3Builder) -> Vec<String> {
+    [
+        "aws_access_key_id",
+        "aws_secret_access_key",
+        "aws_session_token",
+        "aws_sse_customer_key_base64",
+    ]
+    .iter()
+    .filter_map(|name| builder.get_config_value(&name.parse().ok()?))
+    .collect()
 }
 
 /// The `s3://` URL of a store, as the user would write it.
@@ -1133,6 +1142,20 @@ mod tests {
             rmp_serde::from_slice(&encoded).expect("deserialize pickle state");
         assert_eq!(bytes, vec![1, 2, 3, 4, 250, 128, 0]);
         assert_eq!(path, "/volume_a/sweep_0/dbz");
+    }
+
+    /// Each name is one the linked `object_store` knows: a bump that renamed
+    /// one would otherwise drop that secret from the list without a word.
+    #[test]
+    fn s3_secrets_are_the_four_the_builder_holds() {
+        let builder = AmazonS3Builder::new();
+        assert_eq!(s3_secrets(&builder), Vec::<String>::new());
+        let builder = builder
+            .with_access_key_id("id")
+            .with_secret_access_key("secret")
+            .with_token("token")
+            .with_ssec_encryption("sse-c-key");
+        assert_eq!(s3_secrets(&builder), ["id", "secret", "token", "sse-c-key"]);
     }
 
     /// Only a reopen spec reaches the handles, and only the static-keys

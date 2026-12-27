@@ -15,6 +15,7 @@ stand-in of `conftest.py` cannot: a body of S3's own shape, a redirect.
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import pickle
@@ -22,7 +23,6 @@ import socket
 import subprocess
 import sys
 import threading
-import traceback
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -35,7 +35,7 @@ import pytest
 import xarray as xr
 import zarr
 from conftest import S3_BUCKET as BUCKET
-from conftest import S3Stub, handle_of, s3_endpoint
+from conftest import S3Stub, all_text_of, handle_of, s3_endpoint
 
 import rustytree
 
@@ -45,28 +45,25 @@ TOKEN = "FakeSessionToken/xyz+789=="
 USERINFO = "user:pass"
 #: The query string of a presigned URL.
 SIGNED = f"?X-Amz-Signature=deadbeef&X-Amz-Credential={KEY_ID}"
-#: What no text may hold. `pass@` and `deadbeef`: the halves count too.
-MARKERS = (KEY_ID, SECRET, TOKEN, USERINFO, "pass@", "X-Amz-Signature", "deadbeef")
+#: An SSE-C key: 32 bytes, base64.
+SSE_KEY = base64.b64encode(b"fake-sse-c-key-fake-sse-c-key-32").decode()
+#: What no text may hold. `pass@`, `deadbeef` and the two parts of the secret
+#: key: the halves count too.
+MARKERS = (
+    KEY_ID,
+    SECRET,
+    *SECRET.split("/"),
+    TOKEN,
+    TOKEN.encode().hex(" "),
+    SSE_KEY,
+    USERINFO,
+    "pass@",
+    "X-Amz-Signature",
+    "deadbeef",
+)
 
 PREFIX = "data/store"
 URL = f"s3://{BUCKET}/{PREFIX}"
-
-
-def _all_text_of(error: BaseException) -> str:
-    """Every text a log, a traceback or a pickle of `error` can hold, without
-    the source lines of this file: `str`, `repr` and `args` of the error and
-    of each one it chains to, before and after a pickle round trip, the
-    formatted traceback, and the pickle itself."""
-    texts = traceback.format_exception(error, limit=0)
-    pickled = pickle.dumps(error)
-    texts.append(pickled.decode("latin-1"))
-    link: BaseException | None
-    for start in (error, pickle.loads(pickled)):
-        link = start
-        while link is not None:
-            texts += [str(link), repr(link), repr(link.args)]
-            link = link.__cause__ or link.__context__
-    return "\n".join(texts)
 
 
 def _assert_no_marker(text: str | bytes) -> None:
@@ -89,7 +86,7 @@ def failure(caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str])
         capfd.readouterr()
         with caplog.at_level(logging.DEBUG), pytest.raises(Exception) as excinfo:  # noqa: PT011
             act()
-        _assert_no_marker(_all_text_of(excinfo.value))
+        _assert_no_marker(all_text_of(excinfo.value))
         _assert_no_marker(caplog.text)
         printed = capfd.readouterr()
         _assert_no_marker(printed.out + printed.err)
@@ -115,12 +112,6 @@ def store(s3: S3Stub, tmp_path: Path) -> list[str]:
     chunks = [key for key in s3.objects if key.startswith(f"{PREFIX}/t/c/")]
     assert chunks
     return chunks
-
-
-def _endpoint(server: ThreadingHTTPServer) -> str:
-    """The URL `server` listens at."""
-    host, port = server.server_address[:2]
-    return f"http://{host}:{port}"
 
 
 def _static(endpoint: str) -> dict[str, object]:
@@ -164,6 +155,8 @@ class Scripted(ThreadingHTTPServer):
         self.headers: dict[str, str] = {}
         self.body = ""
         self.requests: list[str] = []
+        #: The headers of each request.
+        self.sent: list[dict[str, str]] = []
 
 
 class _ScriptedHandler(BaseHTTPRequestHandler):
@@ -176,6 +169,7 @@ class _ScriptedHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         self.server.requests.append(self.requestline)
+        self.server.sent.append(dict(self.headers))
         data = self.server.body.encode()
         self.send_response(self.server.status)
         for name, value in self.server.headers.items():
@@ -304,13 +298,46 @@ def test_a_body_of_s3s_own_shape_holds_no_key_and_no_signed_url(
     """On main: `object_store` puts the body of every answer that is not a
     success in its error, whatever the status (#314, case e)."""
     scripted.status, scripted.body = status, _SIGNATURE_DOES_NOT_MATCH
-    options = _static(_endpoint(scripted))
+    options = _static(s3_endpoint(scripted))
     message = failure(lambda: _open(options))
     assert "<Code>SignatureDoesNotMatch</Code>" in message
     assert "<AWSAccessKeyId><redacted></AWSAccessKeyId>" in message
     assert "x-amz-security-token:<redacted>\n" in message
     # Host and path of the URL in the body stay; its userinfo and query go.
     assert f"<Resource>https://<redacted>@proxy.example/{BUCKET}/k?<redacted>" in message
+
+
+def test_an_sse_c_key_from_the_environment_is_redacted_too(
+    scripted: Scripted, monkeypatch: pytest.MonkeyPatch, failure: Failure
+) -> None:
+    """The fourth secret of a plain store: a customer encryption key, which
+    `object_store` takes from the environment only and sends with every
+    request, as a signed header. A canonical request holds it."""
+    monkeypatch.setenv("AWS_SERVER_SIDE_ENCRYPTION", "sse-c")
+    monkeypatch.setenv("AWS_SSE_CUSTOMER_KEY_BASE64", SSE_KEY)
+    header = "x-amz-server-side-encryption-customer-key"
+    scripted.body = _SIGNATURE_DOES_NOT_MATCH.replace(
+        "</CanonicalRequest>", f"{header}:{SSE_KEY}\n</CanonicalRequest>"
+    )
+    options = _static(s3_endpoint(scripted))
+    message = failure(lambda: _open(options))
+    assert scripted.sent[0][header] == SSE_KEY
+    assert f"{header}:<redacted>\n" in message
+
+
+@pytest.mark.xfail(strict=True, reason="#314, open: a key the server repeats encoded")
+def test_a_token_a_server_repeats_in_hex_is_not_shown(scripted: Scripted, failure: Failure) -> None:
+    """Pending the owner's decision. S3's answer to a signature that does not
+    match is said to hold the canonical request a second time, as the hex of
+    its bytes: the keys are compared as they were given, so the token in
+    that form is still shown."""
+    request = f"GET\n/{BUCKET}/{PREFIX}/zarr.json\n\nx-amz-security-token:{TOKEN}\n"
+    scripted.body = _SIGNATURE_DOES_NOT_MATCH.replace(
+        "<RequestId>",
+        f"<CanonicalRequestBytes>{request.encode().hex(' ')}</CanonicalRequestBytes><RequestId>",
+    )
+    options = _static(s3_endpoint(scripted))
+    failure(lambda: _open(options))
 
 
 # ---- (b): an endpoint with a userinfo (on main) ----------------------------
@@ -349,6 +376,26 @@ def test_the_userinfo_of_an_endpoint_is_not_in_the_error_of_a_plain_store(
         message = failure(lambda: _open(options))
     shown = endpoint.replace(USERINFO, "<redacted>")
     assert f"GET {shown}/{BUCKET}/{PREFIX}/" in message
+
+
+@pytest.mark.parametrize("where", ["url", "endpoint"])
+def test_a_password_with_a_slash_in_it_is_not_shown(
+    s3: S3Stub, where: str, failure: Failure
+) -> None:
+    """Keys written into a URL, with the `/` of the secret key not encoded:
+    the URL does not parse as meant, and the error that says so printed it.
+    In the URL of the store, the part before the `/` is taken for the
+    bucket; in the endpoint, a number before the `/` is taken for a port."""
+    options = _anonymous(s3_endpoint(s3))
+    if where == "url":
+        url = f"s3://{KEY_ID}:{SECRET}@{BUCKET}/{PREFIX}"
+        message = failure(lambda: _open(options, url))
+        assert f"s3://<redacted>@{BUCKET}/{PREFIX}" in message
+    else:
+        port = _closed_port()
+        options["endpoint"] = f"http://{KEY_ID}:123/{SECRET}@127.0.0.1:{port}"
+        message = failure(lambda: _open(options))
+        assert f"GET http://<redacted>@127.0.0.1:{port}/{BUCKET}/{PREFIX}/" in message
 
 
 # ---- (f): a virtual chunk whose location is a signed URL (on main) --------
@@ -558,7 +605,7 @@ def test_a_redirect_to_a_signed_url_is_not_printed(
     """A guard (a, redirect): the error names the URL that was asked for,
     not the one the server redirected to, whether that one refuses, loops
     or is missing."""
-    options = _anonymous(_endpoint(scripted))
+    options = _anonymous(s3_endpoint(scripted))
 
     def open_() -> None:
         _open(options)
@@ -567,12 +614,12 @@ def test_a_redirect_to_a_signed_url_is_not_printed(
     s3.refused[f"{PREFIX}/zarr.json"] = 403
     targets = {
         "refused": f"{s3_endpoint(s3)}/{BUCKET}/{PREFIX}/zarr.json{SIGNED}",
-        "loop": f"{_endpoint(scripted)}/loop{SIGNED}",
+        "loop": f"{s3_endpoint(scripted)}/loop{SIGNED}",
     }
     for what, target in targets.items():
         scripted.headers = {"Location": target}
         message = failure(open_)
-        assert f"GET {_endpoint(scripted)}/{BUCKET}/{PREFIX}/zarr.json" in message, what
+        assert f"GET {s3_endpoint(scripted)}/{BUCKET}/{PREFIX}/zarr.json" in message, what
     assert any("X-Amz-Signature" in line for line in s3.requests), s3.requests
     scripted.headers = {}
     assert "redirect without LOCATION" in failure(open_)
@@ -620,7 +667,7 @@ def test_nothing_a_user_prints_of_a_plain_store_holds_a_key(s3: S3Stub, store: l
     for target in (tree, lazy["t"], handle):
         with pytest.raises(ValueError, match="not picklable") as excinfo:
             pickle.dumps(target)
-        _assert_no_marker(_all_text_of(excinfo.value))
+        _assert_no_marker(all_text_of(excinfo.value))
     _assert_no_marker(pickle.dumps(tree.load()))
 
 
@@ -667,6 +714,68 @@ def test_no_log_line_of_a_failing_plain_store_holds_a_secret(
     failures = [line for line in result.stdout.splitlines() if line.startswith("failed ")]
     assert len(failures) == 2, result.stdout
     assert result.stdout.strip().endswith("ok"), result.stdout
+    _assert_no_marker(result.stdout + result.stderr)
+
+
+#: A credentials callback that fails once `CALLBACK_FAILS` is set, as a
+#: token service that refuses would, naming the URL it was asked at.
+_CALLBACK = f"""
+import os
+import icechunk
+
+def credentials():
+    if os.environ.get("CALLBACK_FAILS"):
+        raise RuntimeError(
+            "401 Client Error for url: https://{USERINFO}@sts.example/token{SIGNED}"
+        )
+    return icechunk.S3StaticCredentials("id", "key")
+"""
+
+#: Opens the repository at argv[1] (endpoint) with the callback above, has
+#: it fail, and reads through rustytree.
+_REFRESHED = f"""
+import os, sys
+import icechunk
+import xarray as xr
+import callback_module
+
+storage = icechunk.s3_storage(
+    bucket={BUCKET!r}, prefix={PREFIX!r}, endpoint_url=sys.argv[1], allow_http=True,
+    force_path_style=True, region="us-east-1",
+    get_credentials=callback_module.credentials, scatter_initial_credentials=False,
+)
+store = icechunk.Repository.open(storage).readonly_session("main").store
+os.environ["CALLBACK_FAILS"] = "1"
+try:
+    xr.open_datatree(store, engine="rustytree")
+except Exception as exc:
+    print("failed", type(exc).__name__, exc)
+print("ok")
+"""
+
+
+def test_the_error_of_a_credentials_callback_is_logged_without_its_url(
+    s3: S3Stub, repository: list[str], tmp_path: Path
+) -> None:
+    """On #316's first head: the exception of a session's credentials
+    callback goes into the error rustytree hands to icechunk, which logs it
+    (`Cannot load credentials`) when `RUSTYTREE_LOG` is set."""
+    (tmp_path / "callback_module.py").write_text(_CALLBACK)
+    env = {k: v for k, v in os.environ.items() if k not in ("RUSTYTREE_LOG", "ICECHUNK_LOG")}
+    env.update(RUSTYTREE_LOG="error", PYTHONPATH=str(tmp_path))
+    result = subprocess.run(
+        [sys.executable, "-c", _REFRESHED, s3_endpoint(s3)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.strip().endswith("ok"), result.stdout
+    assert "failed " in result.stdout, result.stdout
+    assert "Cannot load credentials" in result.stderr, result.stderr[-2000:]
+    assert "https://<redacted>@sts.example/token?<redacted>" in result.stderr
     _assert_no_marker(result.stdout + result.stderr)
 
 

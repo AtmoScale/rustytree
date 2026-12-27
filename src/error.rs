@@ -311,7 +311,7 @@ fn redact_rejected_value(text: &str) -> String {
     };
     let (before, quoted) = text.split_at(open);
     let (quote, rest) = quoted.split_at(1);
-    let to_the_end = || format!("{before}{quote}<redacted>{quote}");
+    let to_the_end = || format!("{before}{quote}{REDACTED}{quote}");
 
     let built_by_serde = SERDE_VALUE_LEADS
         .iter()
@@ -335,11 +335,30 @@ fn redact_rejected_value(text: &str) -> String {
     if KNOWN_TAGS.contains(&value) {
         return text.to_owned();
     }
-    format!("{before}{quote}<redacted>{quote}{after}{tail}")
+    format!("{before}{quote}{REDACTED}{quote}{after}{tail}")
 }
 
 /// What a removed part of a message is replaced by.
 const REDACTED: &str = "<redacted>";
+
+/// `text` with every occurrence of each non-empty string of `secrets`
+/// replaced by `<redacted>`: the keys of one open, in the text of an error
+/// of its store (an icechunk repository opened by URL, a plain `s3://`
+/// store, #314).
+///
+/// The longest first: when one is part of another (`minio` and `minio123`),
+/// replacing the short one first would leave the rest of the long one.
+pub(crate) fn redact_secrets(text: &str, secrets: &[String]) -> String {
+    let mut secrets: Vec<&str> = secrets
+        .iter()
+        .map(String::as_str)
+        .filter(|secret| !secret.is_empty())
+        .collect();
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    secrets.into_iter().fold(text.to_string(), |text, secret| {
+        text.replace(secret, REDACTED)
+    })
+}
 
 /// `text` without the userinfo and the query string of each URL in it
 /// (#314): `https://user:pass@host/key?X-Amz-Signature=...` becomes
@@ -355,13 +374,22 @@ const REDACTED: &str = "<redacted>";
 /// err on the side of redacting:
 /// - A URL is a run of characters without whitespace that holds `://`. A
 ///   real one holds no whitespace, it is percent-encoded.
-/// - An authority starts after each `://` and ends at the next `/`, `?` or
-///   `#`. Its userinfo is what it holds up to its last `@`, so an `@` in the
-///   path is left alone.
 /// - The query string is everything from the first `?` after a `://` to the
 ///   end of the run, a fragment or another URL in it included, whatever it
 ///   holds: a name with a `?` in it (`s3://bucket/a?b`) loses its tail too. A
 ///   fragment with no `?` before it stays.
+/// - An authority starts after each `://` and ends at the next `/`, `?` or
+///   `#`. Its userinfo is what it holds up to its last `@`.
+/// - A password can hold a `/` or a `#` that was not encoded (an AWS secret
+///   key often holds a `/`): the URL does not parse, and is printed by the
+///   error that says so. So when the authority has a `:` and no `@`, and an
+///   `@` stands later in the run, before the query string, all of it up to
+///   the last such `@` is taken for the userinfo. This also takes the host
+///   and part of the path of `http://host:9000/a@b`; `s3://bucket/a@b`,
+///   without a `:`, is left alone.
+/// - An authority without an `@`, before or after it, whose port is not a
+///   number (`s3://KEY:SECRET`, what is left of such a URL when it is cut at
+///   the `/` of its password) is redacted whole.
 pub(crate) fn redact_urls(text: &str) -> Cow<'_, str> {
     const AUTHORITY_START: &str = "://";
     let mut redacted = String::new();
@@ -373,19 +401,37 @@ pub(crate) fn redact_urls(text: &str) -> Cow<'_, str> {
         if let Some(first) = run.find(AUTHORITY_START) {
             let query = run[first..].find('?').map(|at| first + at);
             let before_query = &run[..query.unwrap_or(run.len())];
-            // The matches do not overlap and each authority ends before the
-            // next one starts, so the run is gone over once: the cost is
-            // linear in the text, however many `://` it holds.
-            for (at, _) in before_query[first..].match_indices(AUTHORITY_START) {
-                let start = first + at + AUTHORITY_START.len();
+            // Where the last `@` before the query string is, looked for
+            // once, and only if an authority asks: with that, each scan goes
+            // over the run once, and the cost is linear in the text, however
+            // many `://` it holds.
+            let mut last_at = None;
+            for (at, _) in before_query.match_indices(AUTHORITY_START) {
+                let start = at + AUTHORITY_START.len();
+                if run_start + start < copied {
+                    continue; // inside a userinfo already redacted
+                }
                 let authority = before_query[start..]
                     .split(['/', '#'])
                     .next()
                     .unwrap_or_default();
-                if let Some(userinfo_end) = authority.rfind('@') {
+                // What is redacted of `before_query[start..]`: up to where.
+                let secret_end = if let Some(userinfo_end) = authority.rfind('@') {
+                    Some(userinfo_end)
+                } else if let Some(port) = port_of(authority) {
+                    let later = *last_at.get_or_insert_with(|| before_query.rfind('@'));
+                    match later.filter(|later| *later > start) {
+                        Some(later) => Some(later - start),
+                        None if is_port(port) => None,
+                        None => Some(authority.len()),
+                    }
+                } else {
+                    None
+                };
+                if let Some(secret_end) = secret_end {
                     redacted.push_str(&text[copied..run_start + start]);
                     redacted.push_str(REDACTED);
-                    copied = run_start + start + userinfo_end;
+                    copied = run_start + start + secret_end;
                 }
             }
             if let Some(query) = query {
@@ -401,6 +447,23 @@ pub(crate) fn redact_urls(text: &str) -> Cow<'_, str> {
     }
     redacted.push_str(&text[copied..]);
     Cow::Owned(redacted)
+}
+
+/// What follows the last `:` of `authority` (which holds no `@`), where a
+/// port stands: after the `]` of an IPv6 host, whose own `:` do not count.
+/// `None` without such a `:`.
+fn port_of(authority: &str) -> Option<&str> {
+    let after_host = match authority.strip_prefix('[') {
+        Some(ipv6) => ipv6.split_once(']')?.1,
+        None => authority,
+    };
+    after_host.rsplit_once(':').map(|(_, port)| port)
+}
+
+/// Whether `port` can be the port of a URL: up to five digits, or nothing
+/// (`http://host:/`).
+fn is_port(port: &str) -> bool {
+    port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 // Cross-FFI behaviour (the `From<RustytreeError> for PyErr` impl mapping each
@@ -876,7 +939,7 @@ mod tests {
             ("a?b://u:p@c", "a?b://<redacted>@c"),
             // No scheme before `://`, and one after the other.
             ("://u:p@h/p", "://<redacted>@h/p"),
-            ("a://b://u:p@h", "a://b://<redacted>@h"),
+            ("a://b://u:p@h", "a://<redacted>@h"),
             // Already redacted text does not change.
             (
                 "http://<redacted>@h/p?<redacted>",
@@ -897,7 +960,6 @@ mod tests {
             "not found: group /g not found in store s3://bucket/a/b: no object s3://bucket/a/b/zarr.json",
             // An `@` in the path, or after the URL, is not a userinfo.
             "s3://bucket/a@b/c",
-            "http://host:9000/user:pass@x/y",
             "http://host/#frag@x",
             "s3://bucket/key failed for user@example.com",
             // Not URLs: a `@`, a `?` or a `//` alone.
@@ -912,6 +974,91 @@ mod tests {
             assert!(
                 matches!(redact_urls(text), Cow::Borrowed(same) if same == text),
                 "{text}"
+            );
+        }
+    }
+
+    /// A password with a `/` or a `#` in it that was not encoded: the URL
+    /// does not parse, and the error that says so prints it (#314). All of it
+    /// up to the last `@` before the query string goes, whatever the part
+    /// before the `/` looks like, a port included.
+    #[test]
+    fn redact_urls_takes_a_password_with_a_slash_for_a_userinfo() {
+        for (text, want) in [
+            (
+                "s3://AKIAFAKE:sec/ret+key@bucket/p/zarr.json",
+                "s3://<redacted>@bucket/p/zarr.json",
+            ),
+            (
+                "GET http://admin:123/pw@127.0.0.1:9/bucket/p in 1s",
+                "GET http://<redacted>@127.0.0.1:9/bucket/p in 1s",
+            ),
+            ("http://u:a/b#c/d@e@host/p", "http://<redacted>@host/p"),
+            ("http://u:p#q@h/p?x=1", "http://<redacted>@h/p?<redacted>"),
+            ("http://u:p/q?r@h/p", "http://<redacted>/q?<redacted>"),
+            ("http://[::1]:pw/x@h/p", "http://<redacted>@h/p"),
+            // A URL inside the userinfo is not looked at again.
+            ("a://u:p/http://x:y@z/q@h", "a://<redacted>@h"),
+            // The cost: a path with an `@` after a host with a port.
+            ("http://host:9000/bucket/a@b/c", "http://<redacted>@b/c"),
+            // What is left when the URL is cut at the `/`: no `@`, and a
+            // port that is not one.
+            (
+                "Unable parse source url. Url: s3://KEY:sec, Error: invalid port number",
+                "Unable parse source url. Url: s3://<redacted> Error: invalid port number",
+            ),
+            ("s3://KEY:SEC", "s3://<redacted>"),
+            ("s3://KEY:SEC/p", "s3://<redacted>/p"),
+            ("http://h:123456/p", "http://<redacted>/p"),
+            ("http://[::1]:x/p", "http://<redacted>/p"),
+        ] {
+            assert_eq!(redact_urls(text), want, "{text}");
+            assert_eq!(redact_urls(want), want, "a second pass of {text}");
+        }
+        // A port, an empty one, an IPv6 host, and no `:` at all: left alone.
+        for text in [
+            "http://host:9000/bucket/a/c",
+            "in store s3://bucket: no object s3://bucket/zarr.json",
+            "http://host:/p",
+            "http://[2001:db8::1]/p",
+            "http://[2001:db8::1]:65535/p",
+            "http://[::bad",
+            "s3://bucket/a@b/c",
+            "s3://bucket/a:b@c",
+        ] {
+            assert!(matches!(redact_urls(text), Cow::Borrowed(_)), "{text}");
+        }
+    }
+
+    #[test]
+    fn redact_secrets_replaces_every_occurrence_and_skips_empty_strings() {
+        assert_eq!(
+            redact_secrets(
+                "key AKIA1 and AKIA1, token T0K",
+                &["AKIA1".to_string(), String::new(), "T0K".to_string()]
+            ),
+            "key <redacted> and <redacted>, token <redacted>"
+        );
+        assert_eq!(
+            redact_secrets("nothing here", &["AKIA1".to_string()]),
+            "nothing here"
+        );
+    }
+
+    /// One secret inside another, in any order of the list: nothing of the
+    /// long one is left.
+    #[test]
+    fn redact_secrets_replaces_the_longest_first() {
+        let text = "id minio secret minio123 token xminio123x";
+        for secrets in [
+            ["minio", "minio123", "xminio123x"],
+            ["xminio123x", "minio123", "minio"],
+            ["minio123", "xminio123x", "minio"],
+        ] {
+            let secrets = secrets.map(str::to_string);
+            assert_eq!(
+                redact_secrets(text, &secrets),
+                "id <redacted> secret <redacted> token <redacted>"
             );
         }
     }
@@ -969,18 +1116,17 @@ mod tests {
     }
 
     /// The limits the function documents, pinned: a URL ends at whitespace,
-    /// and a userinfo at the first `/`, `?` or `#`. No URL that a client
-    /// accepts holds one of them unencoded there.
+    /// and a userinfo that holds no `:` at the first `/` or `#`.
     #[test]
     fn redact_urls_takes_a_url_to_end_at_whitespace() {
         assert_eq!(
             redact_urls("https://h/p?sig=a b"),
             "https://h/p?<redacted> b"
         );
-        assert_eq!(redact_urls("https://u:p q@h/p"), "https://u:p q@h/p");
-        assert_eq!(redact_urls("https://u:p/q@h/p"), "https://u:p/q@h/p");
-        assert_eq!(redact_urls("https://u:p#q@h/p"), "https://u:p#q@h/p");
-        assert_eq!(redact_urls("https://u:p?q@h/p"), "https://u:p?<redacted>");
+        // What follows the space is not part of the URL: it is shown.
+        assert_eq!(redact_urls("https://u:p q@h/p"), "https://<redacted> q@h/p");
+        // A userinfo without a `:` ends at the first `/` or `#`.
+        assert_eq!(redact_urls("https://tok/en@h/p"), "https://tok/en@h/p");
         // Every whitespace character ends it, not only the ASCII space.
         for space in ['\t', '\n', '\r', '\u{a0}', '\u{2028}', '\u{3000}'] {
             let text = format!("https://h/p?sig=dead{space}https://u:p@h2/q?sig=beef{space}end");
@@ -998,6 +1144,16 @@ mod tests {
         let text = "://a@b?c".repeat(1_000_000);
         let started = std::time::Instant::now();
         assert_eq!(redact_urls(&text), "://<redacted>@b?<redacted>");
+        // Many authorities and no query string: with a userinfo, with a
+        // port, and with a password cut at its `/`.
+        assert_eq!(
+            redact_urls(&"://a@b".repeat(200_000)),
+            "://<redacted>@b".repeat(200_000)
+        );
+        let ports = "://a:1/".repeat(200_000);
+        assert!(matches!(redact_urls(&ports), Cow::Borrowed(_)));
+        let cut = format!("{}@h", "://a:b/".repeat(200_000));
+        assert_eq!(redact_urls(&cut), "://<redacted>@h");
         let many = "http://u:p@h/k?s=1 ".repeat(200_000);
         assert_eq!(
             redact_urls(&many),
