@@ -243,6 +243,15 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ### Fixed
 
+- A failed import of zarr-python during an open is no longer remembered
+  ([#310], #307). When another thread imported part of zarr-python at the
+  wrong moment, rustytree took the error for zarr-python not being installed,
+  or its codecs for unknown ones, and every later open of the process left
+  `compressors`, `filters`, `serializer`, `shards` and `fill_value` out of
+  `encoding`. The open during which that happens can still lack these keys,
+  then for all of its variables; the next open tries again, and has them once
+  zarr-python can be imported. An error other than `ImportError` from that
+  import no longer makes the open fail.
 - An array with two or more `numcodecs.fixedscaleoffset` filters before a
   sharding codec reads the values `engine="zarr"` reads ([#309], #301). An
   inner chunk that zarr-python left out of a shard read as wrong numbers,
@@ -3574,10 +3583,11 @@ below.
 [#296]: https://github.com/AtmoScale/rustytree/pull/296
 [#298]: https://github.com/AtmoScale/rustytree/pull/298
 [#299]: https://github.com/AtmoScale/rustytree/pull/299
-[#306]: https://github.com/AtmoScale/rustytree/pull/306
 [#300]: https://github.com/AtmoScale/rustytree/pull/300
 [#303]: https://github.com/AtmoScale/rustytree/pull/303
 [#304]: https://github.com/AtmoScale/rustytree/pull/304
 [#305]: https://github.com/AtmoScale/rustytree/pull/305
+[#306]: https://github.com/AtmoScale/rustytree/pull/306
 [#308]: https://github.com/AtmoScale/rustytree/pull/308
 [#309]: https://github.com/AtmoScale/rustytree/pull/309
+[#310]: https://github.com/AtmoScale/rustytree/pull/310

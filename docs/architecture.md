@@ -1316,13 +1316,18 @@ store does.
   `_RustyDataStore` uses it as a cache key: `_zarr_codec_encoding`, the one
   place that uses zarr-python classes outside its public API
   (`ArrayV3Metadata.from_dict`, `AsyncArray`, `StorePath`, `MemoryStore`),
-  parses each distinct string once per process and reads `compressors`,
-  `filters`, `serializer`, `shards` and `fill_value` (and, when sharded,
-  the inner `chunks`) from a `zarr.Array` over it, the properties
+  parses each distinct string it can describe once per process and reads
+  `compressors`, `filters`, `serializer`, `shards` and `fill_value` (and,
+  when sharded, the inner `chunks`) from a `zarr.Array` over it, the properties
   `engine="zarr"` reads, so the values are equal to that engine's. No store
-  is read. Where zarr-python is not importable, or raises one of the errors
-  an unknown codec, an unsupported chunk grid or a changed API raises, the
-  keys are left out (`docs/usage/times.md`, *Encoding*);
+  is read. `_new_failed_codecs` imports zarr-python once per open, after the
+  walk, if the tree has an array; where that fails, for any reason, the whole
+  open goes without the keys. They are also left out of an array for which
+  zarr-python raises one of the errors an unknown codec, an unsupported chunk
+  grid or a changed API raises; the open remembers such a string and does not
+  parse it twice. Neither failure outlives the open, since an import of
+  zarr-python in another thread can cause both for a moment, so the next open
+  tries again (`docs/usage/times.md`, *Encoding*);
   `test_ordinary_codecs_are_described` fails if that happens for an
   ordinary codec setup.
 - `read_subset(ranges, steps=None, *, positions=None, points=None)` where `ranges =

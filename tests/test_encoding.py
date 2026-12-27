@@ -421,15 +421,11 @@ def test_zarr_v2_write_needs_the_encoding_dropped(tmp_path: Path) -> None:
     xr.testing.assert_identical(back_tree, tree.load())
 
 
-def _packbits_store(path: Path) -> Path:
-    """A group with a `packbits` array, which zarrs reads and zarr-python
-    cannot describe (no chunk is written, so it reads as its fill value),
-    beside an ordinary zstd array."""
-    root = zarr.create_group(store=str(path), zarr_format=3)
-    _array(root, "ok", np.arange(4, dtype="f4"), ["x"], compressors=ZstdCodec(level=1))
-    packed = path / "packed"
-    packed.mkdir()
-    (packed / "zarr.json").write_text(
+def _packbits_array(path: Path, attributes: dict[str, Any] | None = None) -> None:
+    """A `packbits` array, which zarrs reads and zarr-python cannot describe
+    (no chunk is written, so it reads as its fill value), at ``path``."""
+    path.mkdir()
+    (path / "zarr.json").write_text(
         json.dumps(
             {
                 "zarr_format": 3,
@@ -441,10 +437,62 @@ def _packbits_store(path: Path) -> Path:
                 "fill_value": 1.5,
                 "codecs": [{"name": "packbits", "configuration": {"padding_encoding": "none"}}],
                 "dimension_names": ["x"],
+                "attributes": attributes or {},
             }
         )
     )
+
+
+def _packbits_store(path: Path) -> Path:
+    """A group with a `packbits` array beside an ordinary zstd array."""
+    root = zarr.create_group(store=str(path), zarr_format=3)
+    _array(root, "ok", np.arange(4, dtype="f4"), ["x"], compressors=ZstdCodec(level=1))
+    _packbits_array(path / "packed")
     return path
+
+
+@pytest.mark.parametrize(
+    ("opener", "kwargs", "groups"),
+    [
+        ("open_dataset", {}, 1),
+        ("open_datatree", {}, 1),
+        ("open_datatree", {}, 3),
+        ("open_groups", {}, 3),
+        ("open_datatree", {"group": "g1"}, 3),
+    ],
+    ids=["dataset", "one-group-tree", "tree", "groups", "subtree-with-ancestor"],
+)
+def test_undescribed_codecs_are_parsed_once_per_open(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    opener: str,
+    kwargs: dict[str, Any],
+    groups: int,
+) -> None:
+    """However many arrays, groups and signatures (here by attribute) share a
+    setup zarr-python cannot describe, an open parses it once, and the next
+    open tries it once again."""
+    path = tmp_path / "s.zarr"
+    root = zarr.create_group(store=str(path), zarr_format=3)
+    for g in range(groups):
+        if g:
+            root.create_group(f"g{g}")
+        for i in range(3):
+            _packbits_array((path / f"g{g}" if g else path) / f"v{i}", {"n": 10 * g + i})
+    calls: list[str] = []
+    original = backend._zarr_codec_encoding
+
+    def counting(codec_metadata: str) -> dict[str, Any] | None:
+        calls.append(codec_metadata)
+        return original(codec_metadata)
+
+    monkeypatch.setattr(backend, "_zarr_codec_encoding", counting)
+    counts = []
+    for _ in range(2):
+        calls.clear()
+        getattr(xr, opener)(str(path), engine="rustytree", **kwargs)
+        counts.append(len(calls))
+    assert counts == [1, 1]
 
 
 def test_codecs_zarr_python_cannot_describe_are_left_out(tmp_path: Path) -> None:
@@ -466,7 +514,7 @@ real_import = builtins.__import__
 
 def recording_import(name, *args, **kwargs):
     # Record the imports of zarr that rustytree's codec lookup makes.
-    if name.split(".")[0] == "zarr" and sys._getframe(1).f_code.co_name == "_zarr_codec_encoding":
+    if name.split(".")[0] == "zarr" and sys._getframe(1).f_code.co_name == "_zarr_is_importable":
         reached.append(name)
     return real_import(name, *args, **kwargs)
 
