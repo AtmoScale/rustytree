@@ -2,9 +2,10 @@
 
 Variables come back lazy: chunks are not fetched until xarray asks for them, except that
 1-D self-named dimension coordinates are read at open. Pass `lazy_indexes=True` to read
-those on first use instead. Two exceptions on a tree open are described below. Pass
-`create_default_indexes=False` with it: that gives the same tree unless a coordinate is
-shadowed.
+those on first use instead. On most large trees that opens much faster, and passing
+`create_default_indexes=False` with it saves a little more. Two kinds of store are
+exceptions, where one or both keywords do harm:
+[check them first](#two-kinds-of-store-to-check-first).
 
 With or without `lazy_indexes=True`, a time variable is read at open in two cases:
 
@@ -90,7 +91,8 @@ usually selects on one or two coordinates.
 `lazy_indexes=True` opens without reading the dimension coordinates. There are two
 exceptions on a tree open, both below:
 
-- a child group's own copy of an ancestor's coordinate;
+- a child group's own copy of an ancestor's coordinate, which can make the open much slower
+  than a default one;
 - with the default `create_default_indexes=True`, a shadowed coordinate.
 
 This covers string coordinates too. A vlen string coordinate stays lazy like a numeric one.
@@ -136,7 +138,7 @@ is still `False`, and building the index later reads nothing more.
 
 These read nothing:
 
-- opening;
+- opening, apart from the two exceptions above;
 - `repr` (text and HTML), `sizes` and `nbytes`;
 - `.isel` (except a dask indexer, below);
 - `copy` (shallow and deep);
@@ -148,15 +150,62 @@ The coordinate read once is shared by the Dataset, its copies, the index, every 
 inherits it and every selection of it. A coordinate inherited through the tree is one
 `LazyIndex` shared by the parent and every child, so it is read once.
 
-**Pass `create_default_indexes=False` with it.** `create_default_indexes` is an xarray
-keyword of `xr.open_datatree`, `xr.open_groups` and `xr.open_dataset` (default `True`).
+A few operations need the labels themselves and so read the coordinate (once; later
+operations reuse that read):
+
+- `ds.equals(other)` and `Variable.equals` compare them;
+- `dask.base.tokenize(ds)` hashes them;
+- `ds.load()`, `ds.compute()` and `xr.load_dataset(...)` read them, so the loaded result
+  does not depend on the store.
+
+### Two kinds of store to check first
+
+**Child groups with their own copy of an ancestor's dimension coordinate.** A store written
+group by group with `ds.to_zarr(group=...)` can have them. On such a store
+`lazy_indexes=True` can be much slower than a default open, with or without
+`create_default_indexes=False`. The copies are read at open, one at a time, where a default
+open reads all coordinates in parallel. The time grows with the number of child groups:
+
+| Child groups with their own copy | Default open | `lazy_indexes=True` | Both keywords |
+| --- | --- | --- | --- |
+| 8 | 0.21 s | 0.63 s | 0.62 s |
+| 16 | 0.28 s | 1.12 s | 1.11 s |
+| 32 | 0.37 s | 2.12 s | 2.10 s |
+
+With the coordinate stored once, in the parent, 32 child groups open in 0.30 s, 0.10 s and
+0.09 s. If your store may have such copies, time both opens and keep the faster one.
+[Measurements](#child-groups-with-their-own-copy-of-a-coordinate) says how these were taken.
+
+**A group with a variable named like an ancestor's dimension coordinate, on other
+dimensions.** The ancestor's coordinate is then *shadowed*. Keep the default
+`create_default_indexes=True` for such a store. With `create_default_indexes=False` the
+groups below the ancestor have no labels for that dimension. There, `.sel` by that name
+with integers (one, a list or a slice of them) selects by position, without an error, so it
+can return the wrong values.
+
+For example, the root has `time = [30, 20, 10, 2]`, the group `/c` has its own variable
+`time` on a dimension `n`, and `/c/g` has `w = [0, 100, 200, 300]` on `time`:
+
+| Open | `tree["/c/g"].to_dataset().sel(time=2)["w"]` |
+| --- | --- |
+| `lazy_indexes=True` | 300, the value at the label 2 |
+| `lazy_indexes=True, create_default_indexes=False` | 200, the value at position 2 |
+
+A single integer that is not a valid position raises `IndexError`, and a float or a
+`datetime64` raises `TypeError`. This is xarray's behaviour: `engine="zarr"` gives the same two results with and
+without the keyword. [Details](#details-what-is-read-and-when) says what else happens to a shadowed coordinate.
+
+### Pass `create_default_indexes=False` with it
+
+`create_default_indexes` is an xarray keyword of `xr.open_datatree`, `xr.open_groups` and
+`xr.open_dataset` (default `True`).
 After the backend returns, xarray goes over every group. It gives each 1-D dimension
 coordinate that has no index yet a default `PandasIndex`.
 
 With `lazy_indexes=True` the backend has already given every such coordinate its
-`LazyIndex`, except a shadowed one (below). So that pass changes nothing else. It still
-costs time, because xarray rebuilds every group, and the tree, to run it. Skipping it
-gives the same tree, unless a coordinate is shadowed (`session` as in
+`LazyIndex`, except a shadowed one. So on a store without shadowed coordinates that pass
+has nothing to index. It still costs time, because xarray rebuilds every group, and the
+tree, to run it. This skips it (`session` as in
 [Getting started](../getting-started.md#open-a-store)):
 
 ```python
@@ -164,9 +213,14 @@ tree = xr.open_datatree(session.store, engine="rustytree",
                         lazy_indexes=True, create_default_indexes=False)
 ```
 
-It has the same `LazyIndex` objects on the same coordinates, the same
-inherited coordinates and the same variables, and `.sel` gives the same
-results. The open times with and without the keyword are under
+Without shadowed coordinates, the tree has a `LazyIndex` on the same coordinates, the same
+inherited coordinates and the same variables, and `.sel` gives the same results. One thing
+can differ: the order of the dimensions of the root, on a `group=` open that merges the
+ancestors' variables onto it (`include_ancestor_coords=True`, the default). It shows in
+`tree.sizes`, in the `repr` of the tree, and in `tree.to_dataset(inherit=False)`, where the
+index levels of `to_dataframe()` follow it. The values and the indexes are the same.
+
+The open times with and without the keyword are under
 [Measurements](#measurements).
 
 :::{warning}
@@ -180,14 +234,6 @@ open:
 - it does not save the reads either: a default open still reads every dimension coordinate
   at open, for the indexes it then does not build.
 :::
-
-A few operations need the labels themselves and so read the coordinate (once; later
-operations reuse that read):
-
-- `ds.equals(other)` and `Variable.equals` compare them;
-- `dask.base.tokenize(ds)` hashes them;
-- `ds.load()`, `ds.compute()` and `xr.load_dataset(...)` read them, so the loaded result
-  does not depend on the store.
 
 ### Changing labels and combining objects
 
@@ -353,7 +399,8 @@ unread at open. A child group may store its own copy of an ancestor's dimension 
 each carry it). Both copies are then read at open. This is because `DataTree` checks that
 the child's coordinate matches its parent's, which compares two different `LazyIndex`
 objects by value. Those reads go one at a time through the lazy backend, where the default
-open pre-fetches the coordinates during the walk.
+open pre-fetches the coordinates during the walk. So such an open can be much slower than a
+default one: see [the measured times](#two-kinds-of-store-to-check-first).
 
 A literal `group=` subtree open rooted at such a child does not read them. The merge that
 brings the ancestors' variables onto the subtree root (`include_ancestor_coords=True`, the
@@ -376,7 +423,10 @@ has the variables of `engine="zarr"`. Every other coordinate keeps its unread `L
 
 With `create_default_indexes=False` (no pass) a shadowed coordinate stays un-indexed and
 unread, as with `engine="zarr"`. A selection or a dask chunk of it reads only its own
-range, and the groups below it do not inherit it.
+range. The groups below it do not inherit it, so they have no labels for that dimension:
+`.sel` by that name with integers (one, a list or a slice of them) selects by position
+there, without an error. Keep the default `create_default_indexes=True` for such a store
+([example](#two-kinds-of-store-to-check-first)).
 
 The same loss happens later, on every engine, `engine="zarr"` included, once the ancestor's
 `time` is indexed. Both of these drop the group's own `time`:
@@ -399,18 +449,50 @@ labels from a decode of the whole coordinate.
 
 ## Measurements
 
-### Repeat opens with `lazy_indexes=True`, with and without `create_default_indexes=False`
+### First opens with `lazy_indexes=True`, with and without `create_default_indexes=False`
 
-These compare the open in the `lazy_indexes=True, create_default_indexes=False`
-snippet under [Lazy indexes](#lazy-indexes-lazy_indexestrue) with the same open
-without `create_default_indexes=False`.
+A default open of a large tree, the same open with `lazy_indexes=True`, and with both
+keywords (see [Lazy indexes](#lazy-indexes-lazy_indexestrue)):
 
-Measured on 2026-12-01 against `s3://nexrad-arco/KLOT` (185 groups, anonymous, from a
-laptop):
+| Open | KLOT, whole open | KLOT, Python part | Local store, whole open |
+| --- | --- | --- | --- |
+| default | 3.76 s (3.34 to 5.50) | 0.37 s | 0.48 s |
+| `lazy_indexes=True` | 1.48 s (1.25 to 1.88) | 0.29 s | 0.37 s |
+| `lazy_indexes=True, create_default_indexes=False` | 1.35 s (1.29 to 1.74) | 0.17 s | 0.22 s |
 
-- Method: fresh processes, 3 with the keyword and 5 without. Each did one first open and
-  three repeat opens of one `session.store`. The figures are medians.
-- A repeat open took 0.399 s with the keyword and 0.535 s without it (build not recorded;
-  network-bound).
+So `create_default_indexes=False` saves 0.13 s on KLOT and 0.15 s on the local store. The
+saving is Python time, which grows with the number of groups and variables, not with the
+distance to the store. On KLOT the whole open varies between runs by more than that, so
+the "Python part" column shows the saving best. Neither store has a child group with its own
+copy of an ancestor's coordinate, nor a shadowed coordinate.
 
-On a local 185-group store with KLOT's layout, in a release build: 0.404 s against 0.525 s.
+Measured on 2026-12-27:
+
+- Method: medians of 11 new processes per row (in brackets, the fastest and the slowest),
+  one open each, a release build, Python 3.12, xarray 2026.12.0. The machine is a Linux
+  laptop (Intel i7-9750H).
+- "Python part" is a share of the same opens. Its clock starts when the call into
+  rustytree's Rust core returns and stops when `xr.open_datatree` returns. It holds the
+  decoding, the building of the Datasets and the tree, and xarray's own steps. It leaves out
+  what comes before: connecting, reading the metadata and, on a default open, the
+  coordinates, and converting the result to Python objects. It was taken with
+  `time.perf_counter` around that call, from Python.
+- KLOT is `s3://nexrad-arco/KLOT` (185 groups, 2309 variables), opened anonymously from
+  its URL with `branch="main"`, connection included.
+- The local store is a synthetic icechunk repository on local disk with the same group
+  layout (185 groups, 2905 variables).
+- zarr-python was imported before the clock started. The first open of a process that has
+  not imported it also pays for that import.
+
+### Child groups with their own copy of a coordinate
+
+The table under [Two kinds of store to check first](#two-kinds-of-store-to-check-first),
+measured on 2026-12-27:
+
+- Method: medians of 5 processes, which each opened every store once with every combination
+  of keywords. A release build on the same laptop.
+- The stores are plain Zarr stores with consolidated metadata: a root, one parent group with
+  a `vcp_time` coordinate, and 8, 16 or 32 child groups, each with its own `azimuth` and
+  `range` and with or without a copy of `vcp_time`. Each coordinate is one chunk.
+- They were served by a local S3 stand-in that waits 60 ms before each answer, so these are
+  times of a simulated network, not of a real object store.
