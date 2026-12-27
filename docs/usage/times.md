@@ -92,9 +92,8 @@ as with `"data"`. Metadata cannot decide in the following cases:
 - with `use_cftime` unset and a standard calendar, when dates near the
   reference date need cftime (a reference date `datetime64[ns]` cannot hold,
   such as `days since 0001-01-01`, or one before 1582-10-15);
-- with `use_cftime` unset and a standard calendar, when decoding dates near
-  the reference date fails (`days since 2262-04-11`, whose next day is past
-  `datetime64[ns]`).
+- when decoding dates near the reference date fails (`days since 2262-04-11`,
+  whose next day is past `datetime64[ns]`).
 
 Such a variable is read at open, also with `lazy_indexes=True`.
 
@@ -182,8 +181,8 @@ every group (see *Decode plans* in `docs/architecture.md`).
 
 Each variable's `encoding` holds what `engine="zarr"` reports for it. So
 `to_zarr` to a Zarr v3 store writes the source's codecs, fill values and
-shards (for a Zarr v2 store, see *Writing* below). It holds the following
-keys:
+shards (for a Zarr v2 store, see *Writing* below). `encoding` holds the
+following keys:
 
 - `chunks` and `preferred_chunks`; `dtype` for a variable-length string;
   and the CF keys xarray's decoding moves there (`_FillValue`,
