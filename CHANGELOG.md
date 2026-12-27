@@ -129,11 +129,12 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 - The first open of a process imports zarr-python in a thread while the store
   is read, instead of after it ([#310], #307). The time an open takes after
   the store is read falls by about 0.12 s. The whole open went from 0.80 s to
-  0.67 s for a store of 82 groups on S3; for one of 185 groups (KLOT) the gain
-  was within the network noise. Medians of at least 20 new processes per
-  build, release builds, anonymous reads from a Linux laptop (Intel
-  i7-9750H) on a shared network. `encoding` is unchanged, and `import rustytree` alone still
-  does not import zarr-python.
+  0.67 s for a store of 82 groups on S3 (20 new processes per build), and from
+  1.66 s to 1.50 s for one of 185 groups (KLOT, 60 per build); there the
+  network varies by more than the gain, and three shorter series did not show
+  it. Medians, release builds, anonymous reads from a Linux laptop (Intel
+  i7-9750H) on a shared network. `encoding` is unchanged, and
+  `import rustytree` alone still does not import zarr-python.
 - The `ValueError` for a `storage_options` value that is not a boolean no
   longer quotes the value ([#293], #289).
 - The links in the README, the docs, the package metadata, the xarray engine

@@ -722,10 +722,11 @@ def _zarr_imported_meanwhile() -> Iterator[None]:
 
     No thread is started when zarr-python is imported already or being
     imported (it has an entry in ``sys.modules``), when an earlier open found
-    it is not installed (`_ZARR_IS_MISSING`), nor inside a module's import: the caller then holds that module's import lock, and joining a
-    thread that came to need the same module would never end. The import
-    then happens where it is needed, as it does when a thread cannot be
-    started (at interpreter shutdown, or at the system's thread limit).
+    it is not installed (`_ZARR_IS_MISSING`), nor inside a module's import:
+    the caller then holds that module's import lock, and joining a thread
+    that came to need the same module would never end. The import then
+    happens where it is needed, as it does when a thread cannot be started
+    (at interpreter shutdown, or at the system's thread limit).
     """
     thread = None
     if not _ZARR_IS_MISSING and "zarr" not in sys.modules and not _inside_an_import():
