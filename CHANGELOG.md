@@ -77,7 +77,7 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   store (185 groups), against 1.48 s with `lazy_indexes=True` alone and 3.76 s
   for a default open (medians of 11 new processes, release build, a Linux
   laptop, network-bound). A test checks that the second keyword leaves the
-  lazy tree as it is ([#314], #311). No code change.
+  lazy tree as it is ([#315], #311). No code change.
 - Reviews: every launch of the multi-agent PR review now leaves a record in the
   review-metrics format shared with other projects ([#287], #286).
   `tools/review/launch.py` writes a start marker, refuses a launch when the
@@ -3601,4 +3601,4 @@ below.
 [#309]: https://github.com/AtmoScale/rustytree/pull/309
 [#310]: https://github.com/AtmoScale/rustytree/pull/310
 [#312]: https://github.com/AtmoScale/rustytree/pull/312
-[#314]: https://github.com/AtmoScale/rustytree/pull/314
+[#315]: https://github.com/AtmoScale/rustytree/pull/315
