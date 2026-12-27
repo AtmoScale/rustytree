@@ -104,6 +104,12 @@ def _msgpack_str(value: str) -> bytes:
     return b"\xda" + len(data).to_bytes(2, "big") + data
 
 
+def _handle_state(variant: str, session: bytes) -> bytes:
+    """The pickle state of an array handle: msgpack of
+    `[{variant: [session]}, "/temp"]`, where `session` is msgpack already."""
+    return b"\x92\x81" + _msgpack_str(variant) + b"\x91" + session + _msgpack_str("/temp")
+
+
 def _reopen(session_bytes: bytes) -> None:
     """What unpickling an array handle of this session does, on a worker say.
 
@@ -111,9 +117,7 @@ def _reopen(session_bytes: bytes) -> None:
     """
     numbers = b"".join(bytes([b]) if b < 0x80 else bytes([0xCC, b]) for b in session_bytes)
     session = b"\xdd" + len(session_bytes).to_bytes(4, "big") + numbers
-    _reopen_array_handle(
-        b"\x92\x81" + _msgpack_str("IcechunkSession") + b"\x91" + session + _msgpack_str("/temp")
-    )
+    _reopen_array_handle(_handle_state("IcechunkSession", session))
 
 
 def _open(session_bytes: bytes) -> None:
@@ -408,3 +412,51 @@ def test_other_version_that_opens_does_not_warn(
         warnings.simplefilter("error")
         tree = xr.open_datatree(session.store, engine="rustytree")
         np.testing.assert_array_equal(tree["temp"].values, expected)
+
+
+#: Made-up values for a pickle state that rustytree never writes (#274): an
+#: access key id, and a presigned URL whose query string is the secret.
+STATE_SECRETS = ("AKIAFAKEFAKEFAKE1234", "s3://bucket/key?X-Amz-Signature=deadbeef")
+
+#: The state of an array handle is msgpack of
+#: `[{"IcechunkSession": [[byte, ...]]}, "/temp"]`. Each of these puts a string
+#: where that layout has none, as a state of another tool or of a later
+#: `ReopenSpec` could, and gives what serde says of it once redacted.
+CORRUPT_STATES = {
+    "variant": (
+        lambda value: _handle_state(value, b"\x90"),
+        "unknown variant `<redacted>`, expected `IcechunkSession`",
+    ),
+    "session-bytes": (
+        lambda value: _handle_state("IcechunkSession", _msgpack_str(value)),
+        'invalid type: string "<redacted>", expected a sequence',
+    ),
+}
+
+
+@pytest.mark.parametrize("value", STATE_SECRETS + tuple(HOSTILE_SECRETS.values()))
+@pytest.mark.parametrize("place", CORRUPT_STATES)
+def test_a_value_in_a_corrupt_pickle_state_is_redacted(place: str, value: str) -> None:
+    """The outer state of a pickled array does not decode, and serde quotes
+    the value it rejects there: the error still says what failed, without the
+    value (#274), as the error for the session bytes inside does (#262)."""
+    state, serde_text = CORRUPT_STATES[place]
+    with pytest.raises(ValueError) as excinfo:
+        _reopen_array_handle(state(value))
+    message = str(excinfo.value)
+    assert message.startswith("rustytree: corrupt ZarrsArrayHandle pickle state. ")
+    assert "have the same rustytree version" in message
+    assert message.endswith("Original error: " + serde_text)
+    text = _all_text_of(excinfo.value)
+    for secret in STATE_SECRETS + HALVES + ("X-Amz-Signature", "deadbeef"):
+        assert secret not in text
+
+
+def test_a_corrupt_pickle_state_that_quotes_no_value_is_shown_whole() -> None:
+    with pytest.raises(ValueError) as excinfo:
+        _reopen_array_handle(b"\x92\x81")
+    message = str(excinfo.value)
+    assert message.startswith("rustytree: corrupt ZarrsArrayHandle pickle state. ")
+    assert message.endswith(
+        "Original error: IO error while reading marker: failed to fill whole buffer"
+    )

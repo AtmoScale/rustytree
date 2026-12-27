@@ -191,7 +191,25 @@ fn unreadable_session_message(versions: &str, original: &str) -> String {
     )
 }
 
-/// The values a decode error may quote from session bytes: the serde tags
+/// The message for the pickle state of an array handle that does not decode
+/// (`_reopen_array_handle`), from the text of rmp-serde's error.
+///
+/// serde quotes the value it rejects. No state that rustytree writes holds a
+/// secret there, but a state of another tool, or of a later `ReopenSpec`
+/// with a string in it, could (#274): so the text goes through the redaction
+/// of the session error ([`redact_rejected_value`]), which shows a quoted
+/// value only when it is one of [`KNOWN_TAGS`].
+pub(crate) fn corrupt_pickle_state(decode_error: &str) -> String {
+    format!(
+        "rustytree: corrupt ZarrsArrayHandle pickle state. It was not written by this rustytree \
+         version, or the bytes are damaged: have the same rustytree version where the array is \
+         pickled and where it is reopened. Original error: {}",
+        redact_rejected_value(decode_error)
+    )
+}
+
+/// The values a decode error may quote from session bytes, or from the pickle
+/// state of an array handle ([`corrupt_pickle_state`]): the serde tags
 /// of the credentials and of the storage of an icechunk session, and no other
 /// string ([`redact_rejected_value`]). A tag names a type, so none of these
 /// can tell a reader a secret, and a secret is shown only if it is, to the
@@ -266,7 +284,8 @@ const SERDE_VALUE_LEADS: &[(&str, &str)] = &[
     ("invalid value: string ", "\""),
 ];
 
-/// `text`, a decode error, without what it quotes from the session bytes.
+/// `text`, a decode error, without what it quotes from the session bytes, or
+/// from the pickle state of an array handle ([`corrupt_pickle_state`], #274).
 ///
 /// Session bytes hold credentials by position, so when the layout differs
 /// between versions a quoted value can be a secret (#259). Whatever follows
@@ -650,5 +669,65 @@ mod tests {
         ] {
             assert_eq!(redact_rejected_value(text), redacted);
         }
+    }
+
+    /// The text rmp-serde gives for `state` read as the pickle state of an
+    /// array handle, which must not decode.
+    fn pickle_state_error(state: &impl serde::Serialize) -> String {
+        undecodable(&rmp_serde::to_vec(state).expect("encode the state"))
+    }
+
+    /// The same for the msgpack `bytes`.
+    fn undecodable(bytes: &[u8]) -> String {
+        rmp_serde::from_slice::<(crate::store::ReopenSpec, String)>(bytes)
+            .err()
+            .expect("the state should not decode")
+            .to_string()
+    }
+
+    /// #274: a string where the state rustytree writes has none, in the place
+    /// of the variant name and of the session bytes. The first assertion of
+    /// each case pins that serde does quote the value, so the case cannot pass
+    /// for want of a leak.
+    #[test]
+    fn corrupt_pickle_state_shows_no_value_that_serde_quotes() {
+        use std::collections::BTreeMap;
+
+        const LEAD: &str = "rustytree: corrupt ZarrsArrayHandle pickle state. ";
+        for secret in [
+            "AKIAFAKEFAKEFAKE1234",
+            "s3://bucket/key?X-Amz-Signature=deadbeef",
+            "Zq9XkP2m`, expected `Lw8RtY5v",
+            "static, expected Zq9XkP2m",
+        ] {
+            let as_variant = (BTreeMap::from([(secret, (Vec::<u8>::new(),))]), "/temp");
+            let as_bytes = (BTreeMap::from([("IcechunkSession", (secret,))]), "/temp");
+            for (raw, ending) in [
+                (
+                    pickle_state_error(&as_variant),
+                    "Original error: unknown variant `<redacted>`, expected `IcechunkSession`",
+                ),
+                (
+                    pickle_state_error(&as_bytes),
+                    "Original error: invalid type: string \"<redacted>\", expected a sequence",
+                ),
+            ] {
+                assert!(raw.contains(secret), "{raw}");
+                let message = corrupt_pickle_state(&raw);
+                assert!(message.starts_with(LEAD), "{message}");
+                assert!(message.ends_with(ending), "{message}");
+                for part in [secret, "Zq9XkP2m", "Lw8RtY5v", "deadbeef"] {
+                    assert!(!message.contains(part), "{message}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn corrupt_pickle_state_keeps_an_error_that_quotes_no_value() {
+        // A state cut after the head of its map.
+        let raw = undecodable(&[0x92, 0x81]);
+        assert!(!raw.contains(['`', '"']), "{raw}");
+        assert!(corrupt_pickle_state(&raw).ends_with(&format!("Original error: {raw}")));
     }
 }

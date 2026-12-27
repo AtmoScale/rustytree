@@ -2982,9 +2982,7 @@ pub(crate) fn strings_to_pyobject_array<'py>(
 #[pyfunction(name = "_reopen_array_handle")]
 pub(crate) fn reopen_array_handle(py: Python<'_>, state: &[u8]) -> PyResult<ZarrsArrayHandle> {
     let (spec, path): (ReopenSpec, String) = rmp_serde::from_slice(state).map_err(|err| {
-        PyValueError::new_err(format!(
-            "rustytree: corrupt ZarrsArrayHandle pickle state: {err}"
-        ))
+        PyValueError::new_err(crate::error::corrupt_pickle_state(&err.to_string()))
     })?;
 
     // Release the GIL while rebuilding the store + reading `<path>/zarr.json`
