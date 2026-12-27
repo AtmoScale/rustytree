@@ -26,12 +26,15 @@ by:
 
 from __future__ import annotations
 
+import importlib
 import json
 import logging
 import os
 import sys
+import threading
 import warnings
-from collections.abc import Collection, Hashable, Iterable, Mapping
+from collections.abc import Collection, Hashable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
@@ -637,6 +640,57 @@ def _rust_source_and_options(
     return source, None if isinstance(source, bytes) else storage_options
 
 
+def _import_zarr() -> None:
+    """Import zarr-python; an error is left for `_zarr_codec_encoding`, whose
+    own import of it, on the opening thread, meets the same one."""
+    try:
+        importlib.import_module("zarr")
+    except Exception:
+        logger.debug("importing zarr during the walk failed", exc_info=True)
+
+
+def _inside_an_import() -> bool:
+    """Whether the calling code runs as part of a module's import (a script
+    imported as a module that opens a store at its top level)."""
+    frame = sys._getframe(1)
+    while frame is not None:
+        if frame.f_code.co_filename == "<frozen importlib._bootstrap>":
+            return True
+        frame = frame.f_back
+    return False
+
+
+@contextmanager
+def _zarr_imported_meanwhile() -> Iterator[None]:
+    """Import zarr-python in a thread while the body, the Rust walk, runs.
+
+    The first open of a process needs zarr-python for ``encoding``
+    (`_zarr_codec_encoding`), an import of about 0.1 s. The walk releases the
+    GIL and mostly waits for the store, so the import fits in that wait
+    (#307). The thread is joined before this returns or raises: none outlives
+    the open.
+
+    No thread is started when zarr-python is imported already or known to be
+    missing (its entry in ``sys.modules`` is None), nor inside a module's
+    import: the caller then holds that module's import lock, and joining a
+    thread that came to need the same module would never end. The import
+    then happens where it is needed, as it does when a thread cannot be
+    started (at interpreter shutdown, or at the system's thread limit).
+    """
+    thread = None
+    if "zarr" not in sys.modules and not _inside_an_import():
+        thread = threading.Thread(target=_import_zarr, name="rustytree-import-zarr")
+        try:
+            thread.start()
+        except RuntimeError:
+            thread = None
+    try:
+        yield
+    finally:
+        if thread is not None:
+            thread.join()
+
+
 def _rust_open_or_explain(rust_open: Any, source: Any, **kwargs: Any) -> Any:
     """Call the Rust `open_datatree`, translating the credentials-fetcher
     deserialize failure into an actionable error.
@@ -648,7 +702,8 @@ def _rust_open_or_explain(rust_open: Any, source: Any, **kwargs: Any) -> Any:
     unpickling an array handle on a Dask worker is explained too.
     """
     try:
-        return rust_open(source, **kwargs)
+        with _zarr_imported_meanwhile():
+            return rust_open(source, **kwargs)
     except ValueError as exc:
         if isinstance(source, bytes) and _is_python_credentials_fetcher_error(exc):
             from rustytree._rustytree import _versions_here

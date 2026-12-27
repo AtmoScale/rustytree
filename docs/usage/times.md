@@ -253,11 +253,11 @@ following keys:
   `ValueError`. So is an open whose arrays on such grids declare more than
   that together (see [Errors](errors.md#errors)).
 
-The five keys come from zarr-python, which rustytree imports at the first
-open that has an array (an open already imports it when `icechunk` is
-installed, since `icechunk` imports it). zarr-python parses each distinct
-codec setup once per process, whatever the shape and chunks of the arrays
-that share it. Sharded arrays on a `regular` grid share it only with the same
+The five keys come from zarr-python. rustytree imports it at the first open of
+a process, in a thread that runs while the store is read and ends before the
+open returns. `import rustytree` alone does not import it. zarr-python parses
+each distinct codec setup once per process, whatever the shape and chunks of
+the arrays that share it. Sharded arrays on a `regular` grid share it only with the same
 shard shape. The variables share the resulting objects.
 
 The five keys are left out, with no warning, in the following cases, where

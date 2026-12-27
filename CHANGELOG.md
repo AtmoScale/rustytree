@@ -126,6 +126,12 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   tip of a branch. A session (`session.store`) opens as before. A version-1
   repository has no `repo` file: it opens through icechunk's own calls, and
   now costs one more round trip.
+- The first open of a process imports zarr-python in a thread while the store
+  is read, instead of after it ([#310], #307). That saves about 0.12 s of a
+  first open from S3 (0.80 s to 0.67 s for a store of 82 groups: medians of 20
+  new processes, release build), and on local disk as much of it as the read
+  takes. The thread ends before the open returns. `encoding` is unchanged, and
+  `import rustytree` alone still does not import zarr-python.
 - The `ValueError` for a `storage_options` value that is not a boolean no
   longer quotes the value ([#293], #289).
 - The links in the README, the docs, the package metadata, the xarray engine
@@ -3571,9 +3577,10 @@ below.
 [#296]: https://github.com/AtmoScale/rustytree/pull/296
 [#298]: https://github.com/AtmoScale/rustytree/pull/298
 [#299]: https://github.com/AtmoScale/rustytree/pull/299
-[#306]: https://github.com/AtmoScale/rustytree/pull/306
 [#300]: https://github.com/AtmoScale/rustytree/pull/300
 [#303]: https://github.com/AtmoScale/rustytree/pull/303
 [#304]: https://github.com/AtmoScale/rustytree/pull/304
 [#305]: https://github.com/AtmoScale/rustytree/pull/305
+[#306]: https://github.com/AtmoScale/rustytree/pull/306
 [#308]: https://github.com/AtmoScale/rustytree/pull/308
+[#310]: https://github.com/AtmoScale/rustytree/pull/310
