@@ -150,6 +150,14 @@ The coordinate read once is shared by the Dataset, its copies, the index, every 
 inherits it and every selection of it. A coordinate inherited through the tree is one
 `LazyIndex` shared by the parent and every child, so it is read once.
 
+A few operations need the labels themselves and so read the coordinate (once; later
+operations reuse that read):
+
+- `ds.equals(other)` and `Variable.equals` compare them;
+- `dask.base.tokenize(ds)` hashes them;
+- `ds.load()`, `ds.compute()` and `xr.load_dataset(...)` read them, so the loaded result
+  does not depend on the store.
+
 ### Two kinds of store to check first
 
 **Child groups with their own copy of an ancestor's dimension coordinate.** A store written
@@ -172,8 +180,8 @@ With the coordinate stored once, in the parent, 32 child groups open in 0.30 s, 
 dimensions.** The ancestor's coordinate is then *shadowed*. Keep the default
 `create_default_indexes=True` for such a store. With `create_default_indexes=False` the
 groups below the ancestor have no labels for that dimension. There, `.sel` by that name
-with an integer or a slice of integers selects by position, without an error, so it can
-return the wrong values.
+with integers (one, a list or a slice of them) selects by position, without an error, so it
+can return the wrong values.
 
 For example, the root has `time = [30, 20, 10, 2]`, the group `/c` has its own variable
 `time` on a dimension `n`, and `/c/g` has `w = [0, 100, 200, 300]` on `time`:
@@ -226,14 +234,6 @@ open:
 - it does not save the reads either: a default open still reads every dimension coordinate
   at open, for the indexes it then does not build.
 :::
-
-A few operations need the labels themselves and so read the coordinate (once; later
-operations reuse that read):
-
-- `ds.equals(other)` and `Variable.equals` compare them;
-- `dask.base.tokenize(ds)` hashes them;
-- `ds.load()`, `ds.compute()` and `xr.load_dataset(...)` read them, so the loaded result
-  does not depend on the store.
 
 ### Changing labels and combining objects
 
@@ -424,8 +424,8 @@ has the variables of `engine="zarr"`. Every other coordinate keeps its unread `L
 With `create_default_indexes=False` (no pass) a shadowed coordinate stays un-indexed and
 unread, as with `engine="zarr"`. A selection or a dask chunk of it reads only its own
 range. The groups below it do not inherit it, so they have no labels for that dimension:
-`.sel` by that name with an integer selects by position there, without an error. Keep the
-default `create_default_indexes=True` for such a store
+`.sel` by that name with integers (one, a list or a slice of them) selects by position
+there, without an error. Keep the default `create_default_indexes=True` for such a store
 ([example](#two-kinds-of-store-to-check-first)).
 
 The same loss happens later, on every engine, `engine="zarr"` included, once the ancestor's

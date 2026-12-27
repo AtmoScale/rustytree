@@ -240,8 +240,8 @@ check that your store is not one of these:
 - **A group has a variable named like an ancestor's dimension coordinate, on other
   dimensions** (a *shadowed* coordinate). Then keep the default
   `create_default_indexes=True`. Without it the groups below have no labels for that
-  dimension, and `.sel` by that name with an integer selects by position, without an error.
-  `engine="zarr"` does the same with that keyword.
+  dimension, and `.sel` by that name with integers (one, a list or a slice of them) selects
+  by position, without an error. `engine="zarr"` does the same with that keyword.
 
 [Two kinds of store to check first](lazy.md#two-kinds-of-store-to-check-first) has an
 example of each. The public KLOT store is neither:

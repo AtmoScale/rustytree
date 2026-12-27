@@ -2378,6 +2378,9 @@ def test_without_the_pass_sel_below_a_shadowed_coordinate_is_by_position(
     assert with_pass.sel(time=2)["w"].item() == 300  # the label 2
     assert "time" not in without.coords
     assert without.sel(time=2)["w"].item() == 200  # the position 2
+    with pytest.raises(KeyError):
+        with_pass.sel(time=[1, 2])  # 1 is not a label
+    assert without.sel(time=[1, 2])["w"].values.tolist() == [100, 200]
     assert with_pass.sel(time=slice(20, 5))["w"].values.tolist() == [100, 200]
     assert without.sel(time=slice(0, 2))["w"].values.tolist() == [0, 100]
     with pytest.raises(IndexError):

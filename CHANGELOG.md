@@ -83,8 +83,8 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   - Where a group has a variable named like an ancestor's dimension coordinate,
     on other dimensions, keep the default `create_default_indexes=True`.
     Without it the groups below have no labels for that dimension, and `.sel`
-    by that name with an integer selects by position, without an error, as with
-    `engine="zarr"`.
+    by that name with integers (one, a list or a slice of them) selects by
+    position, without an error, as with `engine="zarr"`.
 - Reviews: every launch of the multi-agent PR review now leaves a record in the
   review-metrics format shared with other projects ([#287], #286).
   `tools/review/launch.py` writes a start marker, refuses a launch when the
