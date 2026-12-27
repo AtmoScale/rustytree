@@ -197,8 +197,8 @@ fn unreadable_session_message(versions: &str, original: &str) -> String {
 /// serde quotes the value it rejects. No state that rustytree writes holds a
 /// secret there, but a state of another tool, or of a later `ReopenSpec`
 /// with a string in it, could (#274): so the text goes through the redaction
-/// of the session error ([`redact_rejected_value`]) and nothing it quotes is
-/// shown.
+/// of the session error ([`redact_rejected_value`]), which shows a quoted
+/// value only when it is one of [`KNOWN_TAGS`].
 pub(crate) fn corrupt_pickle_state(decode_error: &str) -> String {
     format!(
         "rustytree: corrupt ZarrsArrayHandle pickle state. It was not written by this rustytree \
@@ -208,7 +208,8 @@ pub(crate) fn corrupt_pickle_state(decode_error: &str) -> String {
     )
 }
 
-/// The values a decode error may quote from session bytes: the serde tags
+/// The values a decode error may quote from session bytes, or from the pickle
+/// state of an array handle ([`corrupt_pickle_state`]): the serde tags
 /// of the credentials and of the storage of an icechunk session, and no other
 /// string ([`redact_rejected_value`]). A tag names a type, so none of these
 /// can tell a reader a secret, and a secret is shown only if it is, to the
@@ -283,7 +284,8 @@ const SERDE_VALUE_LEADS: &[(&str, &str)] = &[
     ("invalid value: string ", "\""),
 ];
 
-/// `text`, a decode error, without what it quotes from the session bytes.
+/// `text`, a decode error, without what it quotes from the session bytes, or
+/// from the pickle state of an array handle ([`corrupt_pickle_state`], #274).
 ///
 /// Session bytes hold credentials by position, so when the layout differs
 /// between versions a quoted value can be a secret (#259). Whatever follows

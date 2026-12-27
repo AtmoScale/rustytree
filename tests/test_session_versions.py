@@ -104,6 +104,12 @@ def _msgpack_str(value: str) -> bytes:
     return b"\xda" + len(data).to_bytes(2, "big") + data
 
 
+def _handle_state(variant: str, session: bytes) -> bytes:
+    """The pickle state of an array handle: msgpack of
+    `[{variant: [session]}, "/temp"]`, where `session` is msgpack already."""
+    return b"\x92\x81" + _msgpack_str(variant) + b"\x91" + session + _msgpack_str("/temp")
+
+
 def _reopen(session_bytes: bytes) -> None:
     """What unpickling an array handle of this session does, on a worker say.
 
@@ -111,9 +117,7 @@ def _reopen(session_bytes: bytes) -> None:
     """
     numbers = b"".join(bytes([b]) if b < 0x80 else bytes([0xCC, b]) for b in session_bytes)
     session = b"\xdd" + len(session_bytes).to_bytes(4, "big") + numbers
-    _reopen_array_handle(
-        b"\x92\x81" + _msgpack_str("IcechunkSession") + b"\x91" + session + _msgpack_str("/temp")
-    )
+    _reopen_array_handle(_handle_state("IcechunkSession", session))
 
 
 def _open(session_bytes: bytes) -> None:
@@ -420,17 +424,11 @@ STATE_SECRETS = ("AKIAFAKEFAKEFAKE1234", "s3://bucket/key?X-Amz-Signature=deadbe
 #: `ReopenSpec` could, and gives what serde says of it once redacted.
 CORRUPT_STATES = {
     "variant": (
-        lambda value: b"\x92\x81" + _msgpack_str(value) + b"\x91\x90" + _msgpack_str("/temp"),
+        lambda value: _handle_state(value, b"\x90"),
         "unknown variant `<redacted>`, expected `IcechunkSession`",
     ),
     "session-bytes": (
-        lambda value: (
-            b"\x92\x81"
-            + _msgpack_str("IcechunkSession")
-            + b"\x91"
-            + _msgpack_str(value)
-            + _msgpack_str("/temp")
-        ),
+        lambda value: _handle_state("IcechunkSession", _msgpack_str(value)),
         'invalid type: string "<redacted>", expected a sequence',
     ),
 }
@@ -459,4 +457,6 @@ def test_a_corrupt_pickle_state_that_quotes_no_value_is_shown_whole() -> None:
         _reopen_array_handle(b"\x92\x81")
     message = str(excinfo.value)
     assert message.startswith("rustytree: corrupt ZarrsArrayHandle pickle state. ")
-    assert "<redacted>" not in message
+    assert message.endswith(
+        "Original error: IO error while reading marker: failed to fill whole buffer"
+    )
