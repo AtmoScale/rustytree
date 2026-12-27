@@ -36,6 +36,7 @@ use zarrs::array::{
 use zarrs_storage::byte_range::ByteRange;
 use zarrs_storage::{AsyncReadableListableStorageTraits, AsyncReadableStorage, StorageHandle};
 
+use crate::fixed_scale_offset::codecs_with_fill_value;
 use crate::positions::Positions;
 use crate::store::Snapshot;
 
@@ -206,7 +207,10 @@ impl Shards {
         };
         let layout = Layout {
             inner_shape: v1.chunk_shape.clone(),
-            inner_codecs: Arc::new(CodecChain::from_metadata(&v1.codecs).ok()?),
+            inner_codecs: Arc::new(codecs_with_fill_value(
+                CodecChain::from_metadata(&v1.codecs).ok()?,
+                array,
+            )),
             index_codecs: CodecChain::from_metadata(&v1.index_codecs).ok()?,
             index_location: v1.index_location,
         };

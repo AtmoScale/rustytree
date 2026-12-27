@@ -257,6 +257,12 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   That can make rustytree's own import of zarr-python fail for a moment, which
   it took for zarr-python not being installed, and remembered. It now tries
   again.
+- An array with two or more `numcodecs.fixedscaleoffset` filters before a
+  sharding codec reads the values `engine="zarr"` reads ([#309], #301). An
+  inner chunk that zarr-python left out of a shard read as wrong numbers,
+  without an error, where a stored type between two filters cannot hold the
+  fill value: 300 became 44 on its way through `uint8`. The array's own fill
+  value is now converted once, to the last stored type, as zarr-python does.
 - An array whose `numcodecs.fixedscaleoffset` filter names its types, such as
   `float32` or `int16`, opens ([#304], #302). zarr-python writes the name for a
   filter made without `dtype`, and writes `astype` as it was given. rustytree
@@ -276,16 +282,14 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   inner chunk that zarr-python left out, because its stored values equal the
   fill value, read as the fill value: wrong numbers without an error.
   rustytree now decodes the filter for float dtypes itself, as it did for
-  integer ones, and does not apply it to the fill value. This is for one
-  filter; a chain of several before a sharding codec is not covered, see #301.
-  Reads of float arrays with this filter, which `zarrs` 0.23.15 had made
-  slower, are again as fast as with 0.23.14 ([#300], #285). Of a `float32`
-  array stored as `int16`, one uncompressed chunk of 256 x 256 takes 0.14 ms
-  instead of 0.24 (0.14 with 0.23.14), a stepped read 7.7 ms instead of 12.8
-  (8.0), and the whole array of 4 x 2048 x 2048 19.7 ms instead of 23.6
-  (21.9). Medians of 20 fresh processes per build, each the median of 9 reads;
-  release builds, local disk, warm page cache, `RAYON_NUM_THREADS=4`, Intel
-  i7-9750H.
+  integer ones, and does not apply it to the fill value. Reads of float arrays
+  with this filter, which `zarrs` 0.23.15 had made slower, are again as fast as
+  with 0.23.14 ([#300], #285). Of a `float32` array stored as `int16`, one
+  uncompressed chunk of 256 x 256 takes 0.14 ms instead of 0.24 (0.14 with
+  0.23.14), a stepped read 7.7 ms instead of 12.8 (8.0), and the whole array of
+  4 x 2048 x 2048 19.7 ms instead of 23.6 (21.9). Medians of 20 fresh processes
+  per build, each the median of 9 reads; release builds, local disk, warm page
+  cache, `RAYON_NUM_THREADS=4`, Intel i7-9750H.
 - An array with the `numcodecs.fixedscaleoffset` filter reads the values
   `engine="zarr"` reads, with the exceptions below ([#281]). The offset
   and scale were held as 32-bit floats, so a `float64` array with an offset of
@@ -296,12 +300,11 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   itself. For them it also mirrors zarr-python where the filter comes before a
   sharding codec: an inner chunk that zarr-python left out because its stored
   values equal the fill value read as the fill value, and now reads as
-  written. The exceptions, beside a chain of these filters (#301): a value past
-  the upper end of a `uint32` (or below -2^31) reads as its low 32 bits, where
-  NumPy mostly gives 0 (or 2^31). And for a big-endian `dtype` (`>i2`) without
-  `astype`, rustytree returns the values that were written, where zarr-python
-  3.5.0 with numcodecs 0.18.0, once the array is reopened, reads byte-swapped
-  ones.
+  written. The exceptions: a value past the upper end of a `uint32` (or below
+  -2^31) reads as its low 32 bits, where NumPy mostly gives 0 (or 2^31). And
+  for a big-endian `dtype` (`>i2`) without `astype`, rustytree returns the
+  values that were written, where zarr-python 3.5.0 with numcodecs 0.18.0, once
+  the array is reopened, reads byte-swapped ones.
   Some reads of integer arrays with this filter take longer than before. Of an
   integer array stored in its own dtype, the filter's default, the most is a
   read of one uncompressed chunk of 2048 x 4096: `int16` 14.6 to 17.8 ms (1.22
@@ -3591,4 +3594,5 @@ below.
 [#305]: https://github.com/AtmoScale/rustytree/pull/305
 [#306]: https://github.com/AtmoScale/rustytree/pull/306
 [#308]: https://github.com/AtmoScale/rustytree/pull/308
+[#309]: https://github.com/AtmoScale/rustytree/pull/309
 [#310]: https://github.com/AtmoScale/rustytree/pull/310

@@ -17,15 +17,18 @@ compiled by ``zarrs``; ``numcodecs.zlib`` requires the feature enabled in
 
 from __future__ import annotations
 
+import json
+import pickle
 import platform
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
 import pytest
 import xarray as xr
 import zarr
-from conftest import assert_same_array
-from zarr.codecs import BytesCodec, ShardingCodec
+from conftest import assert_same_array, write_store
+from zarr.codecs import BytesCodec, ScaleOffset, ShardingCodec, TransposeCodec
 
 from rustytree._rustytree import open_datatree
 
@@ -416,11 +419,15 @@ def _stored(
     fill_value: float = 0,
     left_out: float = 0,
     layout: str = "before_shards",
+    between: tuple[str, ...] = (),
 ) -> tuple[xr.DataArray, xr.DataArray]:
     """An array of ``dtype`` whose filter has encoded to ``stored``, whatever
     ``encode`` would give. An (inner) chunk of only ``left_out`` is not
-    stored."""
-    config = {"offset": offset, "scale": scale, "dtype": dtype, "astype": stored.dtype.str}
+    stored. With ``between``, a filter to each of these types comes first."""
+    filters = [
+        _numcodecs.FixedScaleOffset(offset=offset, scale=scale, dtype=decoded, astype=encoded)
+        for decoded, encoded in pairwise([dtype, *between, stored.dtype.str])
+    ]
     options: dict = {"shape": stored.shape, "dimension_names": ("x",), "compressors": None}
     options |= _LAYOUTS[layout]
     root = zarr.create_group(store=str(path), zarr_format=3)
@@ -429,7 +436,7 @@ def _stored(
         "v",
         dtype=dtype,
         fill_value=fill_value,
-        filters=[_numcodecs.FixedScaleOffset(**config)],
+        filters=filters,
         **options,
     )
     (path / "raw/c").rename(path / "v/c")
@@ -461,36 +468,143 @@ def test_fixedscaleoffset_converts_the_fill_value_of_floats(
     np.testing.assert_allclose(expected[20:40].values, filled, rtol=1e-6)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="#301: the fill value is converted to the stored type of each filter in turn",
-)
+@pytest.mark.parametrize("kind", ["vanilla", "icechunk"])
 @pytest.mark.parametrize("dtype", ["<f4", "<f8", "<i4"])
-def test_fixedscaleoffset_chain_before_shards_fill_value(tmp_path: Path, dtype: str) -> None:
+def test_fixedscaleoffset_chain_before_shards_fill_value(
+    tmp_path: Path, dtype: str, kind: str
+) -> None:
     """Two filters before the shards, where the stored type of the first
-    cannot hold the fill value: 300 is 44 as ``uint8``."""
+    cannot hold the fill value: 300 is 44 as ``uint8`` (#301). An array of an
+    icechunk session is opened again when it is unpickled."""
+    values = np.full(80, 120, dtype=dtype)
+    values[20:] = np.arange(1, 61)
+
+    def write(root: zarr.Group) -> None:
+        root.create_array(
+            "v",
+            shape=values.shape,
+            dtype=dtype,
+            filters=[
+                _numcodecs.FixedScaleOffset(offset=0, scale=1, dtype=dtype, astype="|u1"),
+                _numcodecs.FixedScaleOffset(offset=0, scale=2.5, dtype="|u1", astype="<i2"),
+            ],
+            fill_value=300,
+            dimension_names=("x",),
+            compressors=None,
+            **_LAYOUTS["before_shards"],
+        )[:] = values
+
+    source, store = write_store(kind, tmp_path, write)
+    options = {"consolidated": False, "mask_and_scale": False}
+    expected = xr.open_dataset(store, engine="zarr", **options)["v"]
+    assert (expected[:20] == 120).all()
+    if kind == "vanilla":
+        one_inner_chunk = 20 * 2 + 2 * 16 + 4
+        assert (tmp_path / "store.zarr/v/c/0").stat().st_size == one_inner_chunk
+    actual = xr.open_dataset(source, engine="rustytree", mask_and_scale=False)["v"]
+    _assert_equal_reads(actual, expected)
+    if kind == "icechunk":
+        actual = xr.open_dataset(store.session, engine="rustytree", mask_and_scale=False)["v"]
+        _assert_equal_reads(pickle.loads(pickle.dumps(actual)), expected)
+
+
+@_x86_64_casts
+@pytest.mark.parametrize("layout", _LAYOUTS)
+@pytest.mark.parametrize("fill_value", [5, 300, 16_777_217])
+@pytest.mark.parametrize("stored", ["<i4", "<f8"])
+@pytest.mark.parametrize(
+    "between", [("|u1",), ("<i2",), ("<f4",), ("|u1", "<f4"), ("<f4", "<i2", "|u1")]
+)
+@pytest.mark.parametrize("dtype", ["<f8", "<i4"])
+def test_fixedscaleoffset_chain_fill_values(
+    tmp_path: Path, dtype: str, between: tuple[str, ...], stored: str, fill_value: int, layout: str
+) -> None:
+    """Two to four filters, with stored types ``between`` them that hold the
+    fill value (5) or do not. The second (inner) chunk of 20 is left out, and
+    so is the second half of the array, a whole shard: that one reads as the
+    fill value itself, as any chunk does where the filters come after the
+    shards or there are none."""
+    values = np.arange(80).astype(stored)
+    values[20:] = -1
+    actual, expected = _stored(
+        tmp_path / "s.zarr",
+        values,
+        dtype,
+        between=between,
+        offset=0,
+        scale=2.5,
+        fill_value=fill_value,
+        left_out=-1,
+        layout=layout,
+    )
+    _assert_equal_reads(actual, expected)
+    decoded_from_it = layout == "before_shards"
+    assert (expected[20:40] != fill_value).all() == decoded_from_it
+    assert (expected[40:] == fill_value).all()
+
+
+@pytest.mark.parametrize("dtype", ["<f4", "<i4"])
+def test_fixedscaleoffset_chain_before_shards_within_shards(tmp_path: Path, dtype: str) -> None:
+    """The filters are codecs of every inner chunk, which has shards of its
+    own. Of the first, one half of 10 is left out."""
     path = tmp_path / "s.zarr"
-    values = np.full(40, 120, dtype=dtype)
-    values[20:] = np.arange(1, 21)
-    zarr.create_group(store=str(path), zarr_format=3).create_array(
+    values = np.full(80, 120, dtype=dtype)
+    values[10:20] = np.arange(1, 11)
+    codecs = [
+        _numcodecs.FixedScaleOffset(offset=0, scale=1, dtype=dtype, astype="|u1"),
+        TransposeCodec(order=(0,)),
+        _numcodecs.FixedScaleOffset(offset=0, scale=2.5, dtype="|u1", astype="<i2"),
+        ShardingCodec(chunk_shape=(10,), codecs=[BytesCodec()]),
+    ]
+    array = zarr.create_group(store=str(path), zarr_format=3).create_array(
         "v",
         shape=values.shape,
         dtype=dtype,
-        filters=[
-            _numcodecs.FixedScaleOffset(offset=0, scale=1, dtype=dtype, astype="|u1"),
-            _numcodecs.FixedScaleOffset(offset=0, scale=2.5, dtype="|u1", astype="<i2"),
-        ],
+        chunks=(40,),
+        serializer=ShardingCodec(chunk_shape=(20,), codecs=codecs),
         fill_value=300,
         dimension_names=("x",),
         compressors=None,
-        **_LAYOUTS["before_shards"],
-    )[:] = values
+    )
+    array[:20] = values[:20]
     actual, expected = _open_both(path)
-    one_inner_chunk = 20 * 2 + 2 * 16 + 4
-    if (path / "v/c/0").stat().st_size != one_inner_chunk or (expected[:20] != 120).any():
-        raise RuntimeError("not the store of #301")  # so that it cannot pass as the xfail
+    index = 2 * 16 + 4
+    assert (path / "v/c/0").stat().st_size == 10 * 2 + index + index
+    assert (expected[:10] == 120).all()
     _assert_equal_reads(actual, expected)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        _numcodecs.AsType(encode_dtype="<i2", decode_dtype="<f4").to_dict(),
+        _numcodecs.Delta(dtype="<f4", astype="<i2").to_dict(),
+        _numcodecs.Quantize(digits=2, dtype="<f4").to_dict(),
+        _numcodecs.BitRound(keepbits=3).to_dict(),
+        ScaleOffset(offset=1).to_dict(),
+        # zarr-python needs another package, cast-value-rs, to make this one.
+        {"name": "cast_value", "configuration": {"data_type": "int16"}},
+    ],
+    ids=lambda codec: codec["name"],
+)
+def test_fixedscaleoffset_chain_with_an_unsupported_filter(tmp_path: Path, other: dict) -> None:
+    """zarrs is built without these filters: the open fails and names the one.
+    ``scale_offset`` and ``cast_value`` change the fill value for the filters
+    after them, which rustytree does not account for."""
+    path = tmp_path / "s.zarr"
+    zarr.create_group(store=str(path), zarr_format=3).create_array(
+        "v",
+        shape=(80,),
+        dtype="<i4",
+        filters=[_numcodecs.FixedScaleOffset(offset=0, scale=1, dtype="<i4", astype="<f4")],
+        fill_value=5,
+        **_LAYOUTS["before_shards"],
+    )
+    metadata = json.loads((path / "v/zarr.json").read_text())
+    metadata["codecs"].insert(1, other)
+    (path / "v/zarr.json").write_text(json.dumps(metadata))
+    with pytest.raises(RuntimeError, match=f"open array /v: .*{other['name']}"):
+        xr.open_dataset(path, engine="rustytree")
 
 
 @pytest.mark.parametrize(("offset", "scale"), [(0, 1), (273.15, 0.3), (-0.0, -1e-30), (0, 1e30)])
