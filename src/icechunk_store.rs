@@ -267,8 +267,10 @@ struct Assets {
 /// all. icechunk's limits stay as they are: a session serializes them.
 const SNAPSHOTS_PER_ASSET_MANAGER: usize = 8;
 
-/// How long an open waits for a kept repository's `repo` object before it
-/// reads it through a new client instead.
+/// How long an open waits for a kept repository's `repo` object, a changed
+/// one's download included, before it reads it through a new client instead.
+/// It bounds only that read: what the open reads after it through the kept
+/// client has icechunk's own timeouts.
 ///
 /// The request goes out on a connection that may have died without a word
 /// since (a suspended laptop, another network), and icechunk waits 10
@@ -276,7 +278,8 @@ const SNAPSHOTS_PER_ASSET_MANAGER: usize = 8;
 /// trip, tens of milliseconds; 5 s leaves room for four lost packets in a
 /// row (TCP resends after about 0.2, 0.6, 1.4 and 3 s). A store that is
 /// alive but slower costs the open these 5 s, never its result: the read
-/// through the new client has no limit but icechunk's.
+/// through the new client has no limit but icechunk's. A link too slow to
+/// download a changed `repo` in 5 s pays that after every commit.
 const KEPT_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl LiveRepository {

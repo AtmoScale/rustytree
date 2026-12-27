@@ -521,15 +521,15 @@ def test_a_kept_repository_keeps_at_most_eight_snapshots(s3: S3Stub, repo: Repo)
         return [key for key in sent if not key.startswith("manifests/")]
 
     assert sent_at(0) == ["repo", f"snapshots/{ids[0]}"]
-    ports = set(s3.ports)
-    s3.ports.clear()
     for i in range(1, 8):
         assert sent_at(i) == ["repo (304)", f"snapshots/{ids[i]}"]
     assert sent_at(0) == ["repo (304)"]
+    ports = set(s3.ports)
+    s3.ports.clear()
     assert sent_at(8) == ["repo (304)", f"snapshots/{ids[8]}"]
+    assert ports & set(s3.ports)
     assert sent_at(8) == ["repo (304)"]
     assert sent_at(0) == ["repo (304)", f"snapshots/{ids[0]}"]
-    assert ports & set(s3.ports)
 
 
 def test_threads_open_one_repository_at_once(s3: S3Stub, repo: Repo) -> None:

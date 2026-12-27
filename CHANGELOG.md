@@ -147,17 +147,20 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   first open read ([#317], #289). It asks S3 whether the repository changed,
   instead of connecting and downloading the repository file, the snapshot and
   the preloaded manifests again (3.2 MB on KLOT). With `lazy_indexes=True`
-  and a version already read, that is its only request. Median of 12 fresh processes, release build, `lazy_indexes=True`,
-  `s3://nexrad-arco/KLOT` from a laptop, in two sessions: 0.41 s
-  instead of 0.68 s, and 0.41 s instead of 0.80 s.
+  and a version already read, that is its only request. Median of 12 fresh
+  processes, release build, `lazy_indexes=True`, `s3://nexrad-arco/KLOT` from
+  a laptop, in two sessions: 0.41 s instead of 0.68 s, and 0.41 s instead of
+  0.80 s.
   - An open after a commit still returns the new tip of the branch.
   - Opens with environment credentials or static keys reuse nothing, as before.
     A repository at the root of a bucket, or in icechunk's version-1 format,
     is not kept either.
-  - If S3 gives no answer within 5 seconds on the kept connections, the open
-    starts again with a new one.
+  - If the check does not finish within 5 seconds on the kept connections, the
+    open starts again with a new one. The 5 seconds include downloading a
+    repository file that changed: on a slow but healthy link the open can
+    download it twice, after every commit.
   - Up to 8 repositories are kept, each with at most 8 different snapshots
-    (about 80 MB for one of the size of KLOT).
+    (about 80 MB for one of the size of KLOT, before any variable is read).
     `rustytree.clear_session_cache()` drops them and
     `RUSTYTREE_NO_SESSION_CACHE` turns this off.
   - A first open of a repository, from its URL or a local path, now asks for

@@ -98,11 +98,18 @@ asset manager, on the same client. So does the ninth different snapshot opened
 that keeps moving, or of a loop over versions, would all be kept, up to
 icechunk's own limits of 500,000 nodes and 15,000,000 chunk references.
 
-The kept client only ever saves work, it never decides that an open fails
-(`read_kept_repository`). When it gives no answer in 5 s
-(`KEPT_READ_TIMEOUT`), an error, or no `repo` object, the open goes on with a
-new client, as a first open does. icechunk itself would wait 10 minutes on a
-connection that died without a word.
+The check of `repo` through the kept client never decides that an open fails
+(`read_kept_repository`). When that read does not end within 5 s
+(`KEPT_READ_TIMEOUT`), gives an error, or finds no `repo` object, the open goes
+on with a new client, as a first open does. icechunk itself would wait 10
+minutes on a connection that died without a word. Two limits:
+
+- Only that check is bounded. Once it has passed, a snapshot, manifest or index
+  value not read before goes through the kept connections with icechunk's own
+  timeouts, so an open can still wait on another of them that has died.
+- The 5 s include the download of a `repo` object that changed. On a link too
+  slow for that, the read is cut and the new client downloads the object again,
+  which can happen after every commit.
 
 - The key is the storage as icechunk serializes it (bucket, prefix, options,
   kind of credentials) and a hash of the process environment, from which the

@@ -97,16 +97,25 @@ What an open of an icechunk repository from its URL reuses in the same process:
   repository changed is the open's only request. A default open also reads its
   index coordinates again, and another branch, tag or snapshot id its own
   snapshot.
-- If S3 does not answer that question within 5 seconds (a connection can die
+- If that check does not finish within 5 seconds (a connection can die
   unnoticed, for example when a laptop sleeps or changes network), the open
-  starts again with a new connection, as a first open does.
+  starts again with a new connection, as a first open does. What the open reads
+  after the check has icechunk's own, much longer timeouts.
+- The 5 seconds include downloading the repository file if it changed. On a slow
+  but healthy link that download can be cut, and the open then downloads the
+  file again from the start. This can repeat after every commit.
 - Memory: a kept repository holds at most 8 different snapshots, with the
   manifests read for them. The ninth starts again from none. On KLOT (185
   groups) one snapshot takes about 10 MB, so its repository holds up to about
-  80 MB, and eight like it up to about 640 MB. The cached sessions and your
-  open trees can hold earlier snapshots a while longer. Opening 40 KLOT
-  snapshots one after the other took the process to 320 MB at most, as
-  without kept repositories (340 MB).
+  80 MB, and eight like it up to about 640 MB. Opening 40 KLOT snapshots one
+  after the other took the process to 320 MB at most, as without kept
+  repositories (340 MB).
+- Those figures are for opens alone. The manifests of the variables you read
+  afterwards come on top, up to icechunk's limit of 15,000,000 chunk references
+  per repository.
+- Open trees of one repository share this cache. So a tree you keep open can
+  hold up to 8 snapshots (about 80 MB on KLOT), also after
+  `rustytree.clear_session_cache()`, until the tree and its arrays are dropped.
 - To reuse the connections with credentials, keep one icechunk `Repository`
   and pass `repo.readonly_session("main").store` for each open, as above.
 - A kept repository is only for opens with the same options and the same
