@@ -16,12 +16,12 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 A minor release. These changes can affect existing code; each is described
 in full in its entry below:
 
-- A missing icechunk repository, branch, tag or snapshot on a local path
-  raises `KeyError` ([#299]); it raised `RuntimeError`, `OSError` or
-  `ValueError`.
+- A missing icechunk branch on a local path, or a missing path opened with
+  `branch=`, raises `KeyError` ([#299]); it raised `RuntimeError` or
+  `OSError`. Without `branch=`, a missing path is still `OSError`.
 - `branch=` on an `s3://` URL now opens it as an icechunk repository
-  ([#293]); it was ignored. A plain Zarr store opened with `branch=` now
-  raises `KeyError`: drop the keyword.
+  ([#293]); it was ignored. A plain `s3://` Zarr store opened with `branch=`
+  now raises `KeyError`: drop the keyword.
 - Arrays with the `numcodecs.fixedscaleoffset` filter can read other values
   than on 0.8.0, those that `engine="zarr"` reads, with the exceptions in the
   entry ([#281], [#300], [#309]). Some reads of integer arrays with it are
