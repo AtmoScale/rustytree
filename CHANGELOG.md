@@ -11,6 +11,25 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-28
+
+A minor release. These changes can affect existing code; each is described
+in full in its entry below:
+
+- A missing icechunk branch on a local path, or a missing path opened with
+  `branch=`, raises `KeyError` ([#299]); it raised `RuntimeError` or
+  `OSError`. Without `branch=`, a missing path is still `OSError`.
+- `branch=` on an `s3://` URL now opens it as an icechunk repository
+  ([#293]); it was ignored. A plain `s3://` Zarr store opened with `branch=`
+  now raises `KeyError`: drop the keyword.
+- Arrays with the `numcodecs.fixedscaleoffset` filter can read other values
+  than on 0.8.0, those that `engine="zarr"` reads, with the exceptions in the
+  entry ([#281], [#300], [#309]). Some reads of integer arrays with it are
+  slower ([#281]).
+- Error messages change: URLs lose their userinfo and query string, and some
+  quoted values and server answers are left out ([#262], [#293], [#313],
+  [#316]). Code that matches on the text of an error may need a change.
+
 ### Added
 
 - An icechunk repository on S3 opens from its URL, with no session and no
@@ -289,6 +308,10 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   follow-ups, and the question which PR let a bug in ([#287], #286).
   `src/fixed_scale_offset.rs` is now reviewed as read-path code, on the deep
   tier.
+- Bump the locked `tokio` from 1.54.2 to 1.55.0 ([#277]) and `thiserror` from
+  2.0.21 to 2.0.24 ([#295]), and the Rust toolchain of `rust-toolchain.toml`
+  from 1.100.1 to 1.101.0 ([#294]).
+- CI: bump `astral-sh/setup-uv` from 7.6.0 to 10.4.2 ([#263]).
 
 ### Fixed
 
@@ -3518,7 +3541,8 @@ below.
   intentionally not normalized — relative-vs-absolute glob
   semantics differ in `PurePosixPath.match`.
 
-[Unreleased]: https://github.com/AtmoScale/rustytree/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/AtmoScale/rustytree/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/AtmoScale/rustytree/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/AtmoScale/rustytree/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/AtmoScale/rustytree/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/AtmoScale/rustytree/compare/v0.5.3...v0.6.0
@@ -3676,8 +3700,10 @@ below.
 [#260]: https://github.com/AtmoScale/rustytree/pull/260
 [#261]: https://github.com/AtmoScale/rustytree/pull/261
 [#262]: https://github.com/AtmoScale/rustytree/pull/262
+[#263]: https://github.com/AtmoScale/rustytree/pull/263
 [#275]: https://github.com/AtmoScale/rustytree/pull/275
 [#276]: https://github.com/AtmoScale/rustytree/pull/276
+[#277]: https://github.com/AtmoScale/rustytree/pull/277
 [#278]: https://github.com/AtmoScale/rustytree/pull/278
 [#279]: https://github.com/AtmoScale/rustytree/pull/279
 [#280]: https://github.com/AtmoScale/rustytree/pull/280
@@ -3686,8 +3712,10 @@ below.
 [#283]: https://github.com/AtmoScale/rustytree/pull/283
 [#287]: https://github.com/AtmoScale/rustytree/pull/287
 [#291]: https://github.com/AtmoScale/rustytree/pull/291
-[#293]: https://github.com/AtmoScale/rustytree/pull/293
 [#292]: https://github.com/AtmoScale/rustytree/pull/292
+[#293]: https://github.com/AtmoScale/rustytree/pull/293
+[#294]: https://github.com/AtmoScale/rustytree/pull/294
+[#295]: https://github.com/AtmoScale/rustytree/pull/295
 [#296]: https://github.com/AtmoScale/rustytree/pull/296
 [#298]: https://github.com/AtmoScale/rustytree/pull/298
 [#299]: https://github.com/AtmoScale/rustytree/pull/299
@@ -3700,11 +3728,11 @@ below.
 [#309]: https://github.com/AtmoScale/rustytree/pull/309
 [#310]: https://github.com/AtmoScale/rustytree/pull/310
 [#312]: https://github.com/AtmoScale/rustytree/pull/312
-[#315]: https://github.com/AtmoScale/rustytree/pull/315
 [#313]: https://github.com/AtmoScale/rustytree/pull/313
+[#315]: https://github.com/AtmoScale/rustytree/pull/315
 [#316]: https://github.com/AtmoScale/rustytree/pull/316
 [#317]: https://github.com/AtmoScale/rustytree/pull/317
 [#318]: https://github.com/AtmoScale/rustytree/pull/318
-[#322]: https://github.com/AtmoScale/rustytree/pull/322
 [#319]: https://github.com/AtmoScale/rustytree/pull/319
 [#320]: https://github.com/AtmoScale/rustytree/pull/320
+[#322]: https://github.com/AtmoScale/rustytree/pull/322
