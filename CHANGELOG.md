@@ -142,6 +142,32 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   tip of a branch. A session (`session.store`) opens as before. A version-1
   repository has no `repo` file: it opens through icechunk's own calls, and
   now costs one more round trip.
+- A second open of an icechunk repository from its `s3://` URL with
+  `"anon": True`, in the same process, reuses the connections and what the
+  first open read ([#317], #289). It asks S3 whether the repository changed,
+  instead of connecting and downloading the repository file, the snapshot and
+  the preloaded manifests again (3.2 MB on KLOT). With `lazy_indexes=True`
+  and a version already read, that is its only request. Median of 12 fresh
+  processes, release build, `lazy_indexes=True`, `s3://nexrad-arco/KLOT` from
+  a laptop, in two sessions: 0.41 s instead of 0.68 s, and 0.41 s instead of
+  0.80 s.
+  - An open after a commit still returns the new tip of the branch.
+  - Opens with environment credentials or static keys reuse nothing, as before.
+    A repository at the root of a bucket, or in icechunk's version-1 format,
+    is not kept either.
+  - If the check does not finish within 5 seconds on the kept connections, the
+    open starts again with a new one. The 5 seconds include downloading a
+    repository file that changed: on a slow but healthy link the open can
+    download it twice, after every commit.
+  - Up to 8 repositories are kept, each with at most 8 different snapshots
+    (about 80 MB for one of the size of KLOT, before any variable is read).
+    `rustytree.clear_session_cache()` drops them and
+    `RUSTYTREE_NO_SESSION_CACHE` turns this off.
+  - A first open of a repository, from its URL or a local path, now asks for
+    `repo` alone, then for the snapshot: one request less, for the ref object
+    only a version-1 repository has. A version-1 repository also sends one
+    less, in the same number of round trips. The `KeyError` for a repository
+    that is not there comes one round trip later.
 - The `ValueError` for a `storage_options` value that is not a boolean no
   longer quotes the value ([#293], #289).
 - The links in the README, the docs, the package metadata, the xarray engine
@@ -3617,3 +3643,4 @@ below.
 [#312]: https://github.com/AtmoScale/rustytree/pull/312
 [#315]: https://github.com/AtmoScale/rustytree/pull/315
 [#313]: https://github.com/AtmoScale/rustytree/pull/313
+[#317]: https://github.com/AtmoScale/rustytree/pull/317

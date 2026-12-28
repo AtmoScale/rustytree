@@ -124,7 +124,9 @@ Add exact names only, never a pattern.
 Compare by hand `preload_manifests` in `src/icechunk_store.rs` with the new
 release's private `Repository::preload_manifests` (`src/repository.rs` of the
 crate), which it copies from icechunk 2.5.0, and `open_session` with the new
-`open` (`src/repository/builder.rs`) and `readonly_session`. The Rust test
+`open` (`src/repository/builder.rs`) and `readonly_session`. Compare
+`read_repository` with the new `AssetManager::fetch_repo_info`
+(`src/asset_manager.rs`): both send one conditional request for `repo`. The Rust test
 `open_session_is_icechunks_own_session` checks only what a serialized session
 holds, and the stub tests of `tests/test_icechunk_url.py` only the manifests a
 few stored preload configurations ask for.
