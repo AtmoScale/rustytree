@@ -124,6 +124,8 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 - The "Consolidated metadata" page (`docs/usage/consolidated.md`) has shorter
   sentences and paragraphs, more lists, and no issue numbers or test names
   ([#318], #272).
+- The "Tuning and debugging" page (`docs/usage/tuning.md`) has shorter sentences
+  and paragraphs and more lists ([#319], #272).
 
 - `branch=` on an `s3://` URL now opens the URL as an icechunk repository at
   that branch ([#293], #289). It was silently ignored there, and the URL read
@@ -3692,3 +3694,4 @@ below.
 [#316]: https://github.com/AtmoScale/rustytree/pull/316
 [#317]: https://github.com/AtmoScale/rustytree/pull/317
 [#318]: https://github.com/AtmoScale/rustytree/pull/318
+[#319]: https://github.com/AtmoScale/rustytree/pull/319
