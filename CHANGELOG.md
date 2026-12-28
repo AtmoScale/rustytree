@@ -125,7 +125,7 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   sentences and paragraphs, more lists, and no issue numbers or test names
   ([#318], #272).
 - The "Errors" page (`docs/usage/errors.md`) has shorter sentences and
-  paragraphs, more lists, and no issue numbers ([#319], #272).
+  paragraphs, more lists, and no issue numbers ([#320], #272).
 
 - `branch=` on an `s3://` URL now opens the URL as an icechunk repository at
   that branch ([#293], #289). It was silently ignored there, and the URL read
@@ -3694,4 +3694,4 @@ below.
 [#316]: https://github.com/AtmoScale/rustytree/pull/316
 [#317]: https://github.com/AtmoScale/rustytree/pull/317
 [#318]: https://github.com/AtmoScale/rustytree/pull/318
-[#319]: https://github.com/AtmoScale/rustytree/pull/319
+[#320]: https://github.com/AtmoScale/rustytree/pull/320
