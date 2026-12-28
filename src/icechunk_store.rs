@@ -34,8 +34,9 @@
 //! store with a probe request, always opened `main`, and was removed in
 //! PR #16. [`open_s3_icechunk`] is not that: nothing is detected, the caller
 //! says the URL is an icechunk repository by naming the version to open, and
-//! a session stays the way to use virtual chunks, a custom repository
-//! configuration or refreshable credentials.
+//! a session stays the way to use virtual chunks outside the repository's own
+//! prefix ([`OwnPrefix`]), a custom repository configuration or refreshable
+//! credentials.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
@@ -44,7 +45,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use icechunk::asset_manager::{AssetManager, fetch_repo_info_from_path};
-use icechunk::config::ManifestPreloadCondition;
+use icechunk::config::{Credentials, ManifestPreloadCondition};
 use icechunk::format::repo_info::RepoInfo;
 use icechunk::format::snapshot::{NodeData, NodeSnapshot};
 use icechunk::format::{
@@ -58,8 +59,8 @@ use icechunk::storage::{
     UNATTRIBUTED_LABELS, VersionInfo as ObjectVersion, new_local_filesystem_storage,
     new_s3_storage,
 };
-use icechunk::virtual_chunks::VirtualChunkResolver;
-use icechunk::{Repository, RepositoryConfig};
+use icechunk::virtual_chunks::{VirtualChunkContainer, VirtualChunkResolver};
+use icechunk::{ObjectStoreConfig, Repository, RepositoryConfig};
 use tokio::sync::{RwLock, Semaphore};
 use zarrs_icechunk::AsyncIcechunkStore;
 use zarrs_storage::AsyncReadableListableStorage;
@@ -375,12 +376,16 @@ async fn read_kept_repository(key: &[u8]) -> Option<Arc<LiveRepository>> {
 /// With a `live_key`, the repository [`LIVE_REPOSITORIES`] holds under it is
 /// used if S3 confirms it ([`read_kept_repository`]). Otherwise everything
 /// goes through `storage`, as without a key, and the repository read is kept.
+///
+/// With an `own_prefix`, the session can also read the virtual chunks in it,
+/// unless the repository is of version 1.
 async fn open_session(
     storage: Arc<dyn icechunk::Storage + Send + Sync>,
     version: &VersionInfo,
     location: &str,
     secrets: &[String],
     live_key: Option<&[u8]>,
+    own_prefix: Option<&OwnPrefix>,
 ) -> Result<Session> {
     let failed =
         |step, kind: &RepositoryErrorKind| open_error(kind, step, location, version, secrets);
@@ -401,7 +406,7 @@ async fn open_session(
         }
         let snapshot_id = resolve_version(&repository.repo_info, version)
             .map_err(|kind| failed(OpenStep::Session, &kind))?;
-        return Ok(session_at(&repository, snapshot_id));
+        return Ok(session_at(&repository, snapshot_id, own_prefix));
     }
     Repository::open(storage)
         .execute()
@@ -453,10 +458,80 @@ fn resolve_version(
     found.map_err(|err| err.kind.into())
 }
 
+/// Where an S3 repository is, and the options and credentials it is opened
+/// with: what its session may read virtual chunks with, and only there.
+///
+/// A repository can hold references to parts of its own objects, for example
+/// arrays that show the chunks of other arrays in another order. icechunk
+/// treats them as any virtual chunk, and refuses to read one whose container
+/// was not authorized, because a stored container can name any place the
+/// caller's credentials reach. A container that is the repository's own prefix
+/// names no new place: the open already reads there, with these credentials.
+struct OwnPrefix {
+    /// `s3://bucket/prefix/`, as [`VirtualChunkContainer::url_prefix`] has it.
+    url: String,
+    options: S3Options,
+    credentials: S3Credentials,
+}
+
+impl OwnPrefix {
+    /// Whether `container`, from a stored configuration, is this prefix.
+    ///
+    /// An `s3://` URL does not say which service it is on, so the endpoints
+    /// must agree too. Otherwise a repository could have the caller's
+    /// credentials sent to a server of its choice.
+    fn is(&self, container: &VirtualChunkContainer) -> bool {
+        let (ObjectStoreConfig::S3(stored) | ObjectStoreConfig::S3Compatible(stored)) =
+            &container.store
+        else {
+            return false;
+        };
+        let endpoint = |options: &S3Options| {
+            options
+                .endpoint_url
+                .as_deref()
+                .map(|url| url.trim_end_matches('/').to_string())
+        };
+        container.url_prefix().trim_end_matches('/') == self.url.trim_end_matches('/')
+            && endpoint(stored) == endpoint(&self.options)
+    }
+}
+
+/// The virtual chunk resolver of a session on a repository with `config`:
+/// icechunk's own, where the only container authorized is `own_prefix`, if
+/// `config` has it. That one is read with the options of the open, not with
+/// the stored ones, as every other object of the repository is.
+fn virtual_chunk_resolver(
+    config: &RepositoryConfig,
+    settings: Settings,
+    own_prefix: Option<&OwnPrefix>,
+) -> VirtualChunkResolver {
+    let mut authorized = HashMap::new();
+    let containers: Vec<_> = config
+        .virtual_chunk_containers()
+        .cloned()
+        .map(|mut container| {
+            if let Some(own) = own_prefix.filter(|own| own.is(&container)) {
+                container.store = ObjectStoreConfig::S3(own.options.clone());
+                authorized.insert(
+                    container.url_prefix().to_string(),
+                    Some(Credentials::S3(own.credentials.clone())),
+                );
+            }
+            container
+        })
+        .collect();
+    VirtualChunkResolver::new(containers.into_iter(), authorized, settings)
+}
+
 /// The read-only session on `snapshot_id` that `Repository::readonly_session`
-/// builds for `repository` with no authorized virtual chunk container, its
-/// manifest preload started.
-fn session_at(repository: &LiveRepository, snapshot_id: SnapshotId) -> Session {
+/// builds for `repository` with no authorized virtual chunk container but
+/// `own_prefix`, its manifest preload started.
+fn session_at(
+    repository: &LiveRepository,
+    snapshot_id: SnapshotId,
+    own_prefix: Option<&OwnPrefix>,
+) -> Session {
     let LiveRepository {
         storage,
         config,
@@ -464,11 +539,7 @@ fn session_at(repository: &LiveRepository, snapshot_id: SnapshotId) -> Session {
         ..
     } = repository;
     let asset_manager = repository.asset_manager(&snapshot_id);
-    let virtual_resolver = Arc::new(VirtualChunkResolver::new(
-        config.virtual_chunk_containers().cloned(),
-        HashMap::new(),
-        settings.clone(),
-    ));
+    let virtual_resolver = Arc::new(virtual_chunk_resolver(config, settings.clone(), own_prefix));
     preload_manifests(config, Arc::clone(&asset_manager), snapshot_id.clone());
     Session::create_readonly_session(
         config.clone(),
@@ -569,7 +640,7 @@ pub(crate) async fn open_local_icechunk(
             "icechunk: failed to open local-filesystem storage at {location}: {err}"
         ))
     })?;
-    let session = open_session(storage, version, &location, &[], None).await?;
+    let session = open_session(storage, version, &location, &[], None, None).await?;
     Ok(bundle(session))
 }
 
@@ -685,9 +756,9 @@ pub(crate) fn s3_bool_option(key: &str, value: &str) -> Result<bool> {
 /// The storage is the one `icechunk.s3_storage` builds
 /// (`icechunk::storage::new_s3_storage`, key layout detected by icechunk),
 /// with `options` mapped by [`s3_repository_options`]; the repository
-/// configuration is the stored one. So a repository with virtual chunks
-/// opens, but its virtual chunks cannot be read (no container is authorized),
-/// and credentials cannot be refreshed: both need a session.
+/// configuration is the stored one. Of the virtual chunks of a repository,
+/// those in its own prefix can be read ([`OwnPrefix`]; not in a version-1
+/// repository). Any others, and credentials that are refreshed, need a session.
 ///
 /// Returns the open session and, with anonymous or environment
 /// credentials, its bytes as icechunk serializes them (`Session::as_bytes`,
@@ -725,6 +796,11 @@ pub(crate) async fn open_s3_icechunk(
     // Only credentials known to hold no secret may be serialized: anything
     // else, static keys today, gets no session bytes.
     let serializable = anonymous || from_env;
+    let own_prefix = OwnPrefix {
+        url: format!("{location}/"),
+        options: config.clone(),
+        credentials: credentials.clone(),
+    };
     let storage = new_s3_storage(
         config,
         bucket.to_string(),
@@ -749,9 +825,16 @@ pub(crate) async fn open_s3_icechunk(
     } else {
         None
     };
-    let session = open_session(storage, version, &location, &secrets, live_key.as_deref())
-        .await
-        .map_err(|err| hint_at_region(err, region_unset))?;
+    let session = open_session(
+        storage,
+        version,
+        &location,
+        &secrets,
+        live_key.as_deref(),
+        Some(&own_prefix),
+    )
+    .await
+    .map_err(|err| hint_at_region(err, region_unset))?;
     if !serializable {
         return Ok((bundle(session), None));
     }
@@ -1011,10 +1094,8 @@ pub(crate) fn clear_session_cache() {
 
 #[cfg(test)]
 mod tests {
-    use icechunk::ObjectStoreConfig;
     use icechunk::config::{CachingConfig, CompressionConfig};
     use icechunk::format::format_constants::SpecVersionBin;
-    use icechunk::virtual_chunks::VirtualChunkContainer;
 
     use super::*;
     use crate::test_support::{session_bytes_for_new_repo, unique_temp_dir};
@@ -1136,10 +1217,16 @@ mod tests {
                     // The second open under the key reuses what the first read.
                     let live_key = tmp.as_os_str().as_encoded_bytes();
                     for live_key in [None, Some(live_key), Some(live_key)] {
-                        let session =
-                            open_session(Arc::clone(&storage), &version, "here", &[], live_key)
-                                .await
-                                .expect("open session");
+                        let session = open_session(
+                            Arc::clone(&storage),
+                            &version,
+                            "here",
+                            &[],
+                            live_key,
+                            None,
+                        )
+                        .await
+                        .expect("open session");
                         assert_eq!(
                             session.as_bytes().expect("bytes"),
                             expected.as_bytes().expect("bytes"),
@@ -1149,6 +1236,109 @@ mod tests {
                 }
             });
         }
+    }
+
+    fn own_prefix() -> OwnPrefix {
+        OwnPrefix {
+            url: "s3://bucket/repo/".to_string(),
+            options: S3Options::default()
+                .with_region("us-east-1")
+                .with_anonymous(true),
+            credentials: S3Credentials::Anonymous,
+        }
+    }
+
+    fn container(url_prefix: &str, store: ObjectStoreConfig) -> VirtualChunkContainer {
+        VirtualChunkContainer::new(url_prefix.to_string(), store).expect("a container")
+    }
+
+    /// With an `OwnPrefix`, the session is the one icechunk gives when the
+    /// caller authorizes the container at that prefix and no other. The
+    /// stored options of that container do not count: those of the open do.
+    #[test]
+    fn own_prefix_is_the_only_container_authorized() {
+        let own = own_prefix();
+        let elsewhere = container(
+            "s3://elsewhere/",
+            ObjectStoreConfig::S3(S3Options::default().with_region("eu-west-1")),
+        );
+        let config = |region: &str| {
+            let options = S3Options::default()
+                .with_region(region)
+                .with_anonymous(true);
+            RepositoryConfig {
+                virtual_chunk_containers: Some(HashMap::from([
+                    (elsewhere.url_prefix().to_string(), elsewhere.clone()),
+                    (
+                        own.url.clone(),
+                        container(&own.url, ObjectStoreConfig::S3(options)),
+                    ),
+                ])),
+                ..RepositoryConfig::default()
+            }
+        };
+        let resolver = |config: &RepositoryConfig, own_prefix: Option<&OwnPrefix>| {
+            // Sorted by the length of their prefix, so in a fixed order.
+            let resolver = virtual_chunk_resolver(config, Settings::default(), own_prefix);
+            serde_json::to_value(&resolver).expect("serialize the resolver")
+        };
+        let icechunks = VirtualChunkResolver::new(
+            config("us-east-1").virtual_chunk_containers().cloned(),
+            HashMap::from([(
+                own.url.clone(),
+                Some(Credentials::S3(S3Credentials::Anonymous)),
+            )]),
+            Settings::default(),
+        );
+        let icechunks = serde_json::to_value(&icechunks).expect("serialize the resolver");
+        for region in ["us-east-1", "eu-west-1"] {
+            assert_eq!(resolver(&config(region), Some(&own)), icechunks, "{region}");
+        }
+        assert_ne!(resolver(&config("us-east-1"), None), icechunks);
+    }
+
+    /// A container is the repository's own prefix only at the same URL and on
+    /// the same service.
+    #[test]
+    fn own_prefix_is_the_same_place_on_the_same_service() {
+        let s3 = |endpoint: Option<&str>| {
+            let options = S3Options::default().with_region("us-east-1");
+            match endpoint {
+                Some(endpoint) => options.with_endpoint_url(endpoint),
+                None => options,
+            }
+        };
+        let own = own_prefix();
+        let at = |url: &str| container(url, ObjectStoreConfig::S3(s3(None)));
+        assert!(own.is(&at("s3://bucket/repo/")));
+        for other in [
+            "s3://bucket/",
+            "s3://bucket/repo/chunks/",
+            "s3://bucket/repo2/",
+            "s3://other/repo/",
+        ] {
+            assert!(!own.is(&at(other)), "{other}");
+        }
+        assert!(!own.is(&container(
+            "s3://bucket/repo/",
+            ObjectStoreConfig::Tigris(s3(None))
+        )));
+
+        let here = "https://here.example";
+        let on = |endpoint| {
+            container(
+                "s3://bucket/repo/",
+                ObjectStoreConfig::S3Compatible(s3(endpoint)),
+            )
+        };
+        assert!(!own.is(&on(Some(here))));
+        let own = OwnPrefix {
+            options: s3(Some(here)),
+            ..own_prefix()
+        };
+        assert!(own.is(&on(Some("https://here.example/"))));
+        assert!(!own.is(&on(Some("https://there.example"))));
+        assert!(!own.is(&on(None)));
     }
 
     /// Two storages share a live repository only if nothing about them differs.

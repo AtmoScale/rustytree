@@ -321,6 +321,107 @@ def test_each_open_of_a_branch_sees_its_tip(s3: S3Stub, repo: Repo) -> None:
     assert _keys(s3, "repo") == ["repo"]
 
 
+# ---- Virtual chunks in the repository's own prefix -------------------------
+
+
+def _repository_with_views(
+    s3: S3Stub, path: Path, stored_endpoint: str | None = None, spec_version: int = 2
+) -> None:
+    """A repository under `PREFIX` with an array `data` of one chunk, too
+    large to be inlined, and two arrays that hold that chunk by reference:
+    `own`, to its object in the repository, and `foreign`, to a copy outside
+    the repository. Both places are containers of the stored configuration,
+    on the stand-in or at `stored_endpoint`."""
+    config = icechunk.RepositoryConfig.default()
+    outside = f"s3://{BUCKET}/outside/"
+    for prefix in (f"{URL}/", outside):
+        store = icechunk.s3_store(
+            region="us-east-1",
+            endpoint_url=stored_endpoint or s3_endpoint(s3),
+            allow_http=True,
+            anonymous=True,
+            force_path_style=True,
+        )
+        config.set_virtual_chunk_container(icechunk.VirtualChunkContainer(prefix, store))
+    repository = icechunk.Repository.create(
+        icechunk.local_filesystem_storage(str(path)), config=config, spec_version=spec_version
+    )
+    session = repository.writable_session("main")
+    xr.Dataset({"data": ("w", _BIG)}).to_zarr(session.store, zarr_format=3, consolidated=False)
+    session.commit("data")
+    (chunk,) = (path / "chunks").iterdir()
+
+    session = repository.writable_session("main")
+    for name in ("own", "foreign"):
+        # The metadata alone: the chunk is the reference set below.
+        lazy = xr.Dataset({name: ("w", _BIG)}).chunk(w=len(_BIG))
+        lazy.to_zarr(session.store, zarr_format=3, consolidated=False, mode="a", compute=False)
+    size = chunk.stat().st_size
+    for name, location in (
+        ("own", f"{URL}/chunks/{chunk.name}"),
+        ("foreign", f"{outside}{chunk.name}"),
+    ):
+        session.store.set_virtual_ref(f"{name}/c/0", location, offset=0, length=size)
+    session.commit("views")
+    s3.put_tree(path, PREFIX)
+    s3.put_tree(path / "chunks", "outside")
+
+
+@pytest.mark.parametrize("credentials", ["anonymous", "static", "environment"])
+def test_virtual_chunks_in_the_repository_itself_are_read(
+    s3: S3Stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, credentials: str
+) -> None:
+    """A reference to a part of the repository reads as the array it points
+    into, on a first and on a repeat open. One to another place, also a
+    container of the stored configuration, is refused before any request."""
+    _repository_with_views(s3, tmp_path / "repo")
+    options = {"anonymous": s3_options(s3), "static": _static_options(s3)}.get(credentials)
+    if options is None:
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", KEY_ID)
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", SECRET)
+        options = {"endpoint": s3_endpoint(s3), "allow_http": True, "region": "us-east-1"}
+    for _ in range(2):
+        tree = xr.open_datatree(URL, engine="rustytree", branch="main", storage_options=options)
+        np.testing.assert_array_equal(tree["own"].values, _BIG)
+        np.testing.assert_array_equal(tree["data"].values, _BIG)
+        with pytest.raises(ValueError, match="authorize the virtual chunk container") as excinfo:
+            _ = tree["foreign"].values
+        _assert_no_marker(_chain(excinfo.value))
+    assert not [read.key for read in s3.reads if read.key.startswith("outside/")]
+
+
+def test_virtual_chunks_in_the_repository_are_read_after_a_pickle(
+    s3: S3Stub, tmp_path: Path
+) -> None:
+    _repository_with_views(s3, tmp_path / "repo")
+    tree = _open(s3, chunks={})
+    blob = pickle.dumps(tree["own"][:3])
+    revived = _revive_in_a_new_process(blob, tmp_path, dict(os.environ))
+    assert revived == str(_BIG[:3].tolist())
+
+
+def test_virtual_chunks_at_another_endpoint_are_refused(s3: S3Stub, tmp_path: Path) -> None:
+    """The URL of the repository's prefix at another endpoint is another
+    place: no request, and so no credential, goes there."""
+    with running_s3_stub() as other:
+        _repository_with_views(s3, tmp_path / "repo", stored_endpoint=s3_endpoint(other))
+        tree = _open(s3)
+        np.testing.assert_array_equal(tree["data"].values, _BIG)
+        with pytest.raises(ValueError, match="authorize the virtual chunk container"):
+            _ = tree["own"].values
+        assert other.requests == []
+
+
+def test_virtual_chunks_of_a_version_1_repository_need_a_session(
+    s3: S3Stub, tmp_path: Path
+) -> None:
+    _repository_with_views(s3, tmp_path / "repo", spec_version=1)
+    tree = _open(s3)
+    np.testing.assert_array_equal(tree["data"].values, _BIG)
+    with pytest.raises(ValueError, match="authorize the virtual chunk container"):
+        _ = tree["own"].values
+
+
 # ---- Repeat opens ----------------------------------------------------------
 
 

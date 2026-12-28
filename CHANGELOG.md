@@ -51,8 +51,15 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
     but pickling a lazy array raises `ValueError`: rustytree writes no secret
     into a pickle. (A session built with static keys still pickles them, as
     icechunk does; that is unchanged.)
-  - Virtual chunks, refreshable credentials and a repository configuration of
-    your own still need a session.
+  - Virtual chunks outside the repository, refreshable credentials and a
+    repository configuration of your own still need a session.
+- An icechunk repository opened from its `s3://` URL reads the virtual chunks
+  that point into the repository itself ([#323], #289): arrays that show chunks
+  of other arrays of the same repository. The stored configuration must have a
+  virtual chunk container at the repository's own URL, with the endpoint of the
+  open. They are read with the options and credentials of the open, and the
+  session bytes in a pickle say so too. Any other container stays refused, as
+  is one of a version-1 repository.
 - Docs: `docs/` now builds as a website with Sphinx, with an API page that
   lists every keyword of the three open functions ([#256], #250). The build
   command is in `docs/contributing.md`, and CI runs it with warnings as
@@ -3695,3 +3702,4 @@ below.
 [#317]: https://github.com/AtmoScale/rustytree/pull/317
 [#318]: https://github.com/AtmoScale/rustytree/pull/318
 [#319]: https://github.com/AtmoScale/rustytree/pull/319
+[#323]: https://github.com/AtmoScale/rustytree/pull/323

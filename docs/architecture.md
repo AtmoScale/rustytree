@@ -87,6 +87,16 @@ repository has no `repo` object: it opens through icechunk's two calls, after
 the request that finds this out, which costs it one more round trip. So does
 the `KeyError` for a repository that is not there.
 
+The session of an `s3://` open can read virtual chunks in one place: the
+repository's own prefix (`OwnPrefix`). icechunk reads no virtual chunk whose
+container the caller did not authorize, because the stored configuration can
+name any place the caller's credentials reach. The repository's own prefix is
+no new place. rustytree authorizes a stored container only when its URL is the
+one the repository was opened from and its endpoint is the one of the open, and
+reads it with the options and credentials of the open. The endpoint matters: an
+`s3://` URL does not name the service, and the credentials must not go to a
+server the repository chose.
+
 An anonymous `s3://` open keeps what it read as a `LiveRepository` (the
 storage with its HTTP client, the `RepoInfo` and its `ETag`, the configuration
 and the asset manager), and the next one with the same key starts from it. This

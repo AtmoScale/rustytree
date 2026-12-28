@@ -357,9 +357,14 @@ opens has the same limit, with every engine (`engine="zarr"` included).
 
 What needs a session instead ([`session.store`](#sessionstore), below):
 
-- **Virtual chunks.** The repository opens, but its virtual chunks cannot
-  be read: reading them takes credentials for their containers, which only
-  `icechunk.Repository.open(..., authorize_virtual_chunk_access=...)` gives.
+- **Virtual chunks outside the repository.** The repository opens, but these
+  chunks cannot be read: reading them takes credentials for their containers,
+  which only `icechunk.Repository.open(..., authorize_virtual_chunk_access=...)`
+  gives. Virtual chunks that point into the repository itself are read, with
+  the credentials of the open. For that, the stored configuration must have a
+  virtual chunk container at exactly the repository's own URL and with the
+  same `endpoint` (or none in both), and the repository must be of Icechunk
+  format version 2.
 - **Refreshable credentials** (a function that returns new keys).
 - **A repository configuration of your own** (cache sizes, manifest
   preload, storage settings): the URL open uses the stored one.
