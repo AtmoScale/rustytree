@@ -1,0 +1,10 @@
+# Paths whose change needs the one short review of REVIEW.md. Read by
+# .github/workflows/review-line.yml: one pattern per line, `*` matches anything,
+# a trailing `/` means all below it, `!` takes files out again, last match wins.
+
+# reads, the tree an open returns, credentials, pickles and sessions
+src/
+python/rustytree/
+!src/test_support.rs
+!src/glob_match_cases.tsv
+!*.md

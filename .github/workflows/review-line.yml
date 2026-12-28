@@ -1,0 +1,71 @@
+name: Review line
+
+# A pull request that changes a path of .github/review-paths needs one line
+# in its description that says how it was reviewed (REVIEW.md, "The line in the
+# description"). It cannot see whether the review was good, only that it was
+# not forgotten. `edited` runs it again when the description changes.
+#
+# The same file is used in several repositories; only review-paths differs.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: review-line-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review-line:
+    name: review line
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Look for the review line
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+          PATHS: repos/${{ github.repository }}/contents/.github/review-paths?ref=${{ github.sha }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          if [ "$DRAFT" = true ]; then
+            echo "A draft: checked when it is marked ready for review."
+            exit 0
+          fi
+          patterns=$(gh api -H "Accept: application/vnd.github.raw" "$PATHS")
+          # a moved file counts at its old path too
+          files=$(gh api --paginate "$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
+          body=$(gh api "$PR" --jq '.body // ""')
+
+          risky=""
+          while IFS= read -r file; do
+            hit=false
+            # The last pattern that matches decides. `*` also matches `/`, a
+            # pattern that ends in `/` means all below it, `!` takes files out.
+            while IFS= read -r pattern; do
+              case "$pattern" in ''|'#'*) continue ;; esac
+              value=true
+              case "$pattern" in '!'*) value=false; pattern=${pattern#!} ;; esac
+              case "$pattern" in */) pattern="$pattern*" ;; esac
+              # shellcheck disable=SC2053
+              if [[ $file == $pattern ]]; then hit=$value; fi
+            done <<< "$patterns"
+            if [ "$hit" = true ]; then risky+="  $file"$'\n'; fi
+          done <<< "$files"
+
+          if [ -z "$risky" ]; then
+            echo "No path of .github/review-paths is changed: no review needed."
+            exit 0
+          fi
+          echo "Changed files that need the one short review:"
+          printf '%s' "$risky"
+          line=$(grep -iE '^[[:space:]>*_-]*(Reviewed once|Review not needed):[*_]*[[:space:]]*[[:alnum:]]' <<< "$body" | head -n 1 || true)
+          if [ -n "$line" ]; then
+            echo "Found: $line"
+            exit 0
+          fi
+          echo "::error::This pull request needs one short review (REVIEW.md). Then add a line to its description: 'Reviewed once: 2 problems, both fixed.' or 'Review not needed: <reason>.'"
+          exit 1
