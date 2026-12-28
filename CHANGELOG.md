@@ -395,12 +395,25 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   with a `/` in it that was written into a URL without encoding
   (`s3://KEY:sec/ret@bucket`) is redacted too, with what follows it up to the
   `@`; the exception of a session's credentials callback, which icechunk
-  logs, has its URLs redacted. Exception
-  types are unchanged, and so are the requests. Not covered: keys the store
-  fetches while it runs (an instance profile, a web identity token), which
-  rustytree does not know, and a key the server repeats in another encoding.
-  An icechunk repository on S3 printed neither the URL of a request nor the
-  answer of the server: the AWS SDK it reads with prints neither. See
+  logs, has its URLs redacted.
+
+  Of the answer of a server, which `object_store` puts whole into its error,
+  only six fields of an S3 error document are shown: `Code`, `Message`,
+  `RequestId`, `HostId`, `Endpoint` and `Region`, with the number of the
+  others (`... <RequestId>...</RequestId></Error> (5 more not shown)`). The
+  elements that repeat the request are left out (`AWSAccessKeyId`, `Token-0`,
+  `StringToSign`, `CanonicalRequest`, their `...Bytes` forms in hex, and any
+  unknown one), and an answer of any other shape (HTML, JSON, text, XML cut
+  short) is replaced by `<answer not shown: not an S3 error document>`. This
+  holds for an anonymous store and for keys the store fetches while it runs.
+  `Message` is free text: the account id and role ARN of an `AccessDenied`
+  message stay, known keys and URLs in it are redacted, and a key rustytree
+  does not know that a server writes there is shown. Exception types are
+  unchanged, and so are the requests. Not covered: a query string written
+  after an `s3://` URL, which is part of the key and is printed with it by a
+  request that is refused. An icechunk repository on S3 printed neither the
+  URL of a request nor the answer of the server: the AWS SDK it reads with
+  prints neither. See
   "What an error message leaves out" in `docs/usage/errors.md`.
 
 ## [0.8.0] - 2026-12-23

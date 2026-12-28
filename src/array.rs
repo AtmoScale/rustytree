@@ -194,7 +194,7 @@ impl ZarrsArrayHandle {
 /// The `PyErr` for a failed chunk read in `read_subset`.
 fn read_failed(err: &ArrayError) -> PyErr {
     let message = format!("zarrs read failed: {err}");
-    PyValueError::new_err(crate::error::redact_urls(&message).into_owned())
+    PyValueError::new_err(crate::error::redact_message(&message))
 }
 
 /// The selection `read_subset` reads: along a dimension with positions,

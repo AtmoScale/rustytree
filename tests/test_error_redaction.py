@@ -45,6 +45,9 @@ TOKEN = "FakeSessionToken/xyz+789=="
 USERINFO = "user:pass"
 #: The query string of a presigned URL.
 SIGNED = f"?X-Amz-Signature=deadbeef&X-Amz-Credential={KEY_ID}"
+#: A key the store does not know: one fetched while it runs (an instance
+#: profile), or the key of another party that a server names.
+UNKNOWN_KEY = "ASIAFAKEUNKNOWNKEY99"
 #: An SSE-C key: 32 bytes, base64.
 SSE_KEY = base64.b64encode(b"fake-sse-c-key-fake-sse-c-key-32").decode()
 #: What no text may hold. `pass@`, `deadbeef` and the two parts of the secret
@@ -56,6 +59,7 @@ MARKERS = (
     TOKEN,
     TOKEN.encode().hex(" "),
     SSE_KEY,
+    UNKNOWN_KEY,
     USERINFO,
     "pass@",
     "X-Amz-Signature",
@@ -272,7 +276,7 @@ def test_a_listing_a_server_refuses_holds_no_key(
     """On main. Without consolidated metadata the open lists the store: the
     error of a list request is text `zarrs_object_store` builds. Its URL has
     a query string (the prefix listed), which is redacted as any other; the
-    status and the body after it stay."""
+    status and the allowed fields of the answer after it stay."""
     path = tmp_path / "store.zarr"
     xr.DataTree.from_dict({"/": _dataset()}).to_zarr(path, zarr_format=3, consolidated=False)
     s3.put_tree(path, PREFIX)
@@ -286,7 +290,7 @@ def test_a_listing_a_server_refuses_holds_no_key(
     assert any("list-type=2" in line for line in s3.requests), s3.requests
     assert f"GET {s3_endpoint(s3)}/{BUCKET}?<redacted>" in message
     assert "<Code>SignatureDoesNotMatch</Code>" in message
-    assert "<AWSAccessKeyId><redacted></AWSAccessKeyId>" in message
+    assert "<RequestId>0123456789ABCDEF</RequestId></Error> (4 more not shown)" in message
 
 
 @pytest.mark.parametrize("status", [400, 403, 409, 412])
@@ -300,11 +304,14 @@ def test_a_body_of_s3s_own_shape_holds_no_key_and_no_signed_url(
     scripted.status, scripted.body = status, _SIGNATURE_DOES_NOT_MATCH
     options = _static(s3_endpoint(scripted))
     message = failure(lambda: _open(options))
-    assert "<Code>SignatureDoesNotMatch</Code>" in message
-    assert "<AWSAccessKeyId><redacted></AWSAccessKeyId>" in message
-    assert "x-amz-security-token:<redacted>\n" in message
-    # Host and path of the URL in the body stay; its userinfo and query go.
-    assert f"<Resource>https://<redacted>@proxy.example/{BUCKET}/k?<redacted>" in message
+    # What the error is and its request id stay; the four elements that
+    # repeat the request (the key id, the token, the signed URL) go.
+    assert f"{status} " in message
+    assert message.endswith(
+        "<Error><Code>SignatureDoesNotMatch</Code><Message>The request signature we "
+        "calculated does not match the signature you provided.</Message>"
+        "<RequestId>0123456789ABCDEF</RequestId></Error> (4 more not shown)"
+    )
 
 
 def test_an_sse_c_key_from_the_environment_is_redacted_too(
@@ -312,32 +319,111 @@ def test_an_sse_c_key_from_the_environment_is_redacted_too(
 ) -> None:
     """The fourth secret of a plain store: a customer encryption key, which
     `object_store` takes from the environment only and sends with every
-    request, as a signed header. A canonical request holds it."""
+    request, as a signed header. Here the server repeats it in its message."""
     monkeypatch.setenv("AWS_SERVER_SIDE_ENCRYPTION", "sse-c")
     monkeypatch.setenv("AWS_SSE_CUSTOMER_KEY_BASE64", SSE_KEY)
     header = "x-amz-server-side-encryption-customer-key"
-    scripted.body = _SIGNATURE_DOES_NOT_MATCH.replace(
-        "</CanonicalRequest>", f"{header}:{SSE_KEY}\n</CanonicalRequest>"
-    )
+    scripted.body = f"<Error><Code>Refused</Code><Message>{header}:{SSE_KEY}</Message></Error>"
     options = _static(s3_endpoint(scripted))
     message = failure(lambda: _open(options))
     assert scripted.sent[0][header] == SSE_KEY
-    assert f"{header}:<redacted>\n" in message
+    assert f"<Message>{header}:<redacted></Message>" in message
 
 
-@pytest.mark.xfail(strict=True, reason="#314, open: a key the server repeats encoded")
 def test_a_token_a_server_repeats_in_hex_is_not_shown(scripted: Scripted, failure: Failure) -> None:
-    """Pending the owner's decision. S3's answer to a signature that does not
-    match is said to hold the canonical request a second time, as the hex of
-    its bytes: the keys are compared as they were given, so the token in
-    that form is still shown."""
+    """S3's answer to a signature that does not match holds the canonical
+    request a second time, as the hex of its bytes: a form of the token that
+    cannot be searched for. Only the allowed fields of an answer are shown."""
     request = f"GET\n/{BUCKET}/{PREFIX}/zarr.json\n\nx-amz-security-token:{TOKEN}\n"
     scripted.body = _SIGNATURE_DOES_NOT_MATCH.replace(
         "<RequestId>",
         f"<CanonicalRequestBytes>{request.encode().hex(' ')}</CanonicalRequestBytes><RequestId>",
     )
     options = _static(s3_endpoint(scripted))
-    failure(lambda: _open(options))
+    message = failure(lambda: _open(options))
+    assert "</RequestId></Error> (5 more not shown)" in message
+
+
+#: Answers that are not an S3 error document, each holding `UNKNOWN_KEY`.
+_OTHER_ANSWERS = {
+    "html": f"<html><body><h1>403 Forbidden</h1><p>key {UNKNOWN_KEY}</p></body></html>",
+    "json": f'{{"error": "AccessDenied", "accessKeyId": "{UNKNOWN_KEY}"}}',
+    "text": f"access denied for {UNKNOWN_KEY}",
+    "cut-short": f"<Error><Code>AccessDenied</Code><Message>denied to {UNKNOWN_KEY}",
+    "nested": f"<Error><Code>AccessDenied</Code><Detail><Key>{UNKNOWN_KEY}</Key></Detail></Error>",
+    "cdata": f"<Error><Code>AccessDenied</Code><Message><![CDATA[{UNKNOWN_KEY}]]></Message></Error>",
+    "other-root": f"<ErrorResponse><Error><Code>{UNKNOWN_KEY}</Code></Error></ErrorResponse>",
+    "text-after": f"<Error><Code>AccessDenied</Code></Error>{UNKNOWN_KEY}",
+}
+
+
+@pytest.mark.parametrize("options_of", [_anonymous, _static])
+@pytest.mark.parametrize("answer", list(_OTHER_ANSWERS))
+def test_an_answer_that_is_not_an_s3_error_document_is_not_shown(
+    scripted: Scripted,
+    answer: str,
+    options_of: Callable[[str], dict[str, object]],
+    failure: Failure,
+) -> None:
+    """HTML of a proxy, JSON, plain text, XML cut short or of another shape:
+    nothing of it is shown, the status is. No key is needed to find what to
+    leave out, so an anonymous store is covered too."""
+    scripted.body = _OTHER_ANSWERS[answer]
+    options = options_of(s3_endpoint(scripted))
+    message = failure(lambda: _open(options))
+    assert message.endswith("403 Forbidden: <answer not shown: not an S3 error document>")
+
+
+@pytest.mark.parametrize("options_of", [_anonymous, _static])
+def test_only_the_allowed_fields_of_an_s3_error_document_are_shown(
+    scripted: Scripted, options_of: Callable[[str], dict[str, object]], failure: Failure
+) -> None:
+    """`ExpiredToken`, as S3 answers it: the token is in `Token-0`. The six
+    allowed fields are shown as they came; an element that is not one of
+    them, known (`Token-0`, `AWSAccessKeyId`) or not, is left out, with the
+    key it holds."""
+    scripted.status = 400
+    scripted.body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>ExpiredToken</Code>'
+        "<Message>The provided token has expired.</Message>"
+        f"<Token-0>{TOKEN}</Token-0><AWSAccessKeyId>{UNKNOWN_KEY}</AWSAccessKeyId>"
+        f"<Made-Up>{UNKNOWN_KEY}</Made-Up><{UNKNOWN_KEY}/>"
+        "<RequestId>0123456789ABCDEF</RequestId><HostId>aG9zdC1pZA==</HostId>"
+        "<Endpoint>bucket.s3.eu-west-1.amazonaws.com</Endpoint><Region>eu-west-1</Region>"
+        "</Error>"
+    )
+    options = options_of(s3_endpoint(scripted))
+    message = failure(lambda: _open(options))
+    assert message.endswith(
+        "400 Bad Request: <Error><Code>ExpiredToken</Code>"
+        "<Message>The provided token has expired.</Message>"
+        "<RequestId>0123456789ABCDEF</RequestId><HostId>aG9zdC1pZA==</HostId>"
+        "<Endpoint>bucket.s3.eu-west-1.amazonaws.com</Endpoint><Region>eu-west-1</Region>"
+        "</Error> (4 more not shown)"
+    )
+
+
+def test_an_allowed_field_that_repeats_a_key_or_a_signed_url_is_redacted(
+    scripted: Scripted, failure: Failure
+) -> None:
+    """`Message` is free text, and a server that is not S3 can put anything
+    in it: the keys of the store and the URLs in it are still redacted. So
+    are those in the other allowed fields."""
+    scripted.body = (
+        f"<Error><Code>{KEY_ID}</Code>"
+        f"<Message>key {KEY_ID} with {SECRET} and {TOKEN} may not read "
+        f"https://{USERINFO}@host.example/k{SIGNED}</Message>"
+        f"<RequestId>{TOKEN}</RequestId><HostId>{SECRET}</HostId>"
+        f"<Endpoint>https://{USERINFO}@host.example</Endpoint><Region>{KEY_ID}</Region></Error>"
+    )
+    options = _static(s3_endpoint(scripted))
+    message = failure(lambda: _open(options))
+    assert message.endswith(
+        "<Error><Code><redacted></Code><Message>key <redacted> with <redacted> and <redacted> "
+        "may not read https://<redacted>@host.example/k?<redacted></Message>"
+        "<RequestId><redacted></RequestId><HostId><redacted></HostId>"
+        "<Endpoint>https://<redacted>@host.example</Endpoint><Region><redacted></Region></Error>"
+    )
 
 
 # ---- (b): an endpoint with a userinfo (on main) ----------------------------

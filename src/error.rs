@@ -14,8 +14,9 @@
 //!   - Zarr v2 metadata found in the store -> `NotImplementedError`
 //!   - everything else (catch-all upstream errors) -> `RuntimeError`
 //!
-//! Every message goes through [`redact_urls`] on the way: a URL in it loses
-//! its userinfo and its query string, which can be credentials (#314).
+//! Every message goes through [`redact_message`] on the way: of the answer
+//! of a server only the allowed fields are kept, and a URL loses its userinfo
+//! and its query string, which can be credentials (#314).
 //!
 //! Concrete `From<UpstreamError>` impls (zarrs, icechunk, `object_store`) land
 //! alongside the modules that introduce those dependencies.
@@ -120,7 +121,7 @@ impl RustytreeError {
 
 impl From<RustytreeError> for PyErr {
     fn from(err: RustytreeError) -> Self {
-        let msg = redact_urls(&err.to_string()).into_owned();
+        let msg = redact_message(&err.to_string());
         match err {
             RustytreeError::Io(_) => PyOSError::new_err(msg),
             RustytreeError::NotFound(_) | RustytreeError::NotInConsolidated(_) => {
@@ -358,6 +359,147 @@ pub(crate) fn redact_secrets(text: &str, secrets: &[String]) -> String {
     secrets.into_iter().fold(text.to_string(), |text, secret| {
         text.replace(secret, REDACTED)
     })
+}
+
+/// `text`, the message of an error, as Python may see it (#314): of the
+/// answer of a server only the allowed fields ([`ALLOWED_FIELDS`]), and no
+/// userinfo or query string in a URL ([`redact_urls`]), in what stands before
+/// the answer and in each field shown.
+///
+/// A second pass changes nothing: the store of a plain `s3://` open with keys
+/// runs it before it takes its keys out ([`redact_secrets`], which could
+/// break the text the answer is found by), and every error runs it again
+/// where it becomes a Python exception.
+pub(crate) fn redact_message(text: &str) -> String {
+    let Some((head, answer)) = split_answer(text) else {
+        return redact_urls(text).into_owned();
+    };
+    let shown = allowed_fields(answer);
+    let shown = shown.as_deref().unwrap_or(ANSWER_NOT_SHOWN);
+    format!("{}{shown}", redact_urls(head))
+}
+
+/// How `object_store` 0.14 leads to the body of the answer of a server, in
+/// the `Display` of its `client::retry::RequestError`, and whether the
+/// status and `": "` stand between the two (`403 Forbidden: `). The body is
+/// the rest of `object_store`'s text.
+const ANSWER_LEADS: [(&str, bool); 2] = [
+    ("Server returned non-2xx status code: ", true),
+    ("Server returned error response: ", false),
+];
+
+/// What icechunk puts after the text of an error (`ICError`'s `Display`): a
+/// session on a store that icechunk reads with `object_store` ends the
+/// answer of the server with it.
+const ICECHUNK_CONTEXT: &str = "\n\ncontext:\n";
+
+/// The elements of an S3 error document that are shown: what the error is,
+/// and what the support of the service asks for. Exact names only, as
+/// [`KNOWN_TAGS`]: every other element is left out, known or not
+/// (`AWSAccessKeyId`, `Token-0`, `StringToSign`, `CanonicalRequest` and their
+/// `...Bytes` forms, which hold the keys of the request, also in hex).
+/// `Message` is free text: S3 writes no key there, and what another server
+/// writes there is shown, but for the known keys and the URLs.
+const ALLOWED_FIELDS: [&str; 6] = [
+    "Code",
+    "Message",
+    "RequestId",
+    "HostId",
+    "Endpoint",
+    "Region",
+];
+
+/// What stands for an answer that is not an S3 error document.
+const ANSWER_NOT_SHOWN: &str = "<answer not shown: not an S3 error document>";
+
+/// How [`allowed_fields`] ends when it left elements out, after their number.
+const MORE_NOT_SHOWN: &str = " more not shown)";
+
+/// `text` cut where the answer of a server starts in it: what stands before
+/// it, the status included, and the answer, without icechunk's context
+/// after it. `None` when `text` holds no answer, or an empty one.
+///
+/// A server can repeat the request it refuses, with keys rustytree does not
+/// know (those of an instance profile) or in a form it cannot search for
+/// (hex), so the answer is not shown as it comes ([`allowed_fields`]).
+fn split_answer(text: &str) -> Option<(&str, &str)> {
+    let (at, lead, has_status) = ANSWER_LEADS
+        .iter()
+        .filter_map(|(lead, has_status)| Some((text.find(lead)?, lead, has_status)))
+        .min_by_key(|(at, ..)| *at)?;
+    let mut start = at + lead.len();
+    if *has_status {
+        // `403 Forbidden`, which holds no `: `. Without one the text is not
+        // `object_store`'s: all of it after the lead is taken for the answer.
+        start += text[start..]
+            .find(": ")
+            .map_or(0, |status| status + ": ".len());
+    }
+    let (head, answer) = text.split_at(start);
+    let answer = answer
+        .rfind(ICECHUNK_CONTEXT)
+        .map_or(answer, |context| &answer[..context]);
+    (!answer.trim().is_empty()).then_some((head, answer))
+}
+
+/// `answer`, an S3 error document, with only its [`ALLOWED_FIELDS`], their
+/// URLs redacted ([`redact_urls`]), and the number of the elements left out.
+/// `None` when it is not one: an optional XML declaration, then one `Error`
+/// element without attributes that holds only elements, each with text and
+/// no element of its own, and nothing after it but the count this function
+/// itself writes. Nothing is repaired or guessed: a document of another
+/// shape (HTML, JSON, nested, with CDATA or a comment, cut short) is not one.
+fn allowed_fields(answer: &str) -> Option<String> {
+    let mut rest = answer.trim();
+    let mut left_out = 0_usize;
+    // The output of an earlier pass: `</Error> (3 more not shown)`.
+    if let Some((document, count)) = rest
+        .strip_suffix(MORE_NOT_SHOWN)
+        .and_then(|counted| counted.rsplit_once(" ("))
+    {
+        left_out = count.parse().ok()?;
+        rest = document;
+    }
+    if let Some(declared) = rest.strip_prefix("<?xml") {
+        rest = declared.split_once("?>")?.1.trim_start();
+    }
+    let mut rest = rest.strip_prefix("<Error>")?.strip_suffix("</Error>")?;
+    let mut shown = String::from("<Error>");
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        let (name, after) = rest.strip_prefix('<')?.split_once('>')?;
+        let (name, value) = if let Some(name) = name.strip_suffix('/') {
+            // An element without content: `<Name/>`.
+            rest = after;
+            (name, "")
+        } else {
+            let (value, closing) = after.split_at(after.find('<')?);
+            rest = closing
+                .strip_prefix("</")?
+                .strip_prefix(name)?
+                .strip_prefix('>')?;
+            (name, value)
+        };
+        // A name and no more: no attribute, comment, CDATA or instruction.
+        let is_name = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+        if name.is_empty() || !name.bytes().all(is_name) {
+            return None;
+        }
+        if ALLOWED_FIELDS.contains(&name) {
+            let value = redact_urls(value);
+            shown.extend(["<", name, ">", &value, "</", name, ">"]);
+        } else {
+            left_out += 1;
+        }
+    }
+    shown.push_str("</Error>");
+    if left_out > 0 {
+        shown.extend([" (", &left_out.to_string(), MORE_NOT_SHOWN]);
+    }
+    Some(shown)
 }
 
 /// `text` without the userinfo and the query string of each URL in it
@@ -1164,5 +1306,196 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    const ANSWER_LEAD: &str = "Generic S3 error: Error performing GET http://h/b/k in 1ms - \
+                        Server returned non-2xx status code: 403 Forbidden: ";
+
+    #[test]
+    fn redact_message_keeps_the_six_fields_of_an_answer_and_counts_the_rest() {
+        let answer = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error>\
+             <Code>SignatureDoesNotMatch</Code><Message>The request signature we calculated \
+             does not match.</Message><AWSAccessKeyId>AKIAFAKE</AWSAccessKeyId>\
+             <StringToSign>AWS4-HMAC-SHA256\n20261227T000000Z</StringToSign>\
+             <SignatureProvided>deadbeef</SignatureProvided>\
+             <StringToSignBytes>41 57 53</StringToSignBytes>\
+             <CanonicalRequest>GET\n/b/k\n\nx-amz-security-token:Zq9XkP2m\n</CanonicalRequest>\
+             <CanonicalRequestBytes>5a 71 39</CanonicalRequestBytes><Token-0>Zq9XkP2m</Token-0>\
+             <Unknown/><RequestId>0123ABC</RequestId><HostId>aG9zdA==</HostId>\
+             <Endpoint>b.s3.eu-west-1.amazonaws.com</Endpoint><Region>eu-west-1</Region>\
+             </Error>\n";
+        assert_eq!(
+            redact_message(&format!("{ANSWER_LEAD}{answer}")),
+            format!(
+                "{ANSWER_LEAD}<Error><Code>SignatureDoesNotMatch</Code><Message>The request signature \
+                 we calculated does not match.</Message><RequestId>0123ABC</RequestId>\
+                 <HostId>aG9zdA==</HostId><Endpoint>b.s3.eu-west-1.amazonaws.com</Endpoint>\
+                 <Region>eu-west-1</Region></Error> (8 more not shown)"
+            )
+        );
+        // Nothing left out, an element without content, the other lead.
+        assert_eq!(
+            redact_message(
+                "Server returned error response: <Error><Code>SlowDown</Code><Message/></Error>"
+            ),
+            "Server returned error response: <Error><Code>SlowDown</Code><Message></Message></Error>"
+        );
+    }
+
+    /// Whatever is not, to the letter, a flat `Error` document is not shown
+    /// at all: nothing is repaired or searched.
+    #[test]
+    fn redact_message_drops_an_answer_of_any_other_shape() {
+        for answer in [
+            // Not XML.
+            "Zq9XkP2m",
+            "<html><body><h1>403</h1>key Zq9XkP2m</body></html>",
+            "{\"error\": \"denied\", \"key\": \"Zq9XkP2m\"}",
+            "Access denied for Zq9XkP2m\n<Error><Code>AccessDenied</Code></Error>",
+            // Cut short, or with something after it.
+            "<Error><Code>AccessDenied</Code><Message>Zq9XkP2m",
+            "<Error><Code>AccessDenied</Code><Message>Zq9XkP2m</Message>",
+            "<Error><Code>AccessDenied</Code></Error>Zq9XkP2m",
+            "<Error><Code>AccessDenied</Code>Zq9XkP2m</Error>",
+            "<?xml version=\"1.0\"<Error><Code>Zq9XkP2m</Code></Error>",
+            // Another root, attributes, a known name in another case.
+            "<ErrorResponse><Error><Code>Zq9XkP2m</Code></Error></ErrorResponse>",
+            "<Error xmlns=\"Zq9XkP2m\"><Code>AccessDenied</Code></Error>",
+            "<Error><Code a=\"Zq9XkP2m\">AccessDenied</Code></Error>",
+            "<error><Code>Zq9XkP2m</Code></error>",
+            // Nested, CDATA, a comment, an instruction, a wrong closing tag.
+            "<Error><Message><b>Zq9XkP2m</b></Message></Error>",
+            "<Error><Other><Message>Zq9XkP2m</Message></Other></Error>",
+            "<Error><Message><![CDATA[Zq9XkP2m]]></Message></Error>",
+            "<Error><!-- Zq9XkP2m --><Code>AccessDenied</Code></Error>",
+            "<Error><?pi Zq9XkP2m?><Code>AccessDenied</Code></Error>",
+            "<Error><Message>Zq9XkP2m</Code></Error>",
+            "<Error><Message>Zq9XkP2m</Message ></Error>",
+            "<Error><>Zq9XkP2m</></Error>",
+            "<Error><Code>AccessDenied</Code></Error></Error>",
+        ] {
+            assert_eq!(
+                redact_message(&format!("{ANSWER_LEAD}{answer}")),
+                format!("{ANSWER_LEAD}{ANSWER_NOT_SHOWN}"),
+                "{answer}"
+            );
+        }
+        // In a document of the right shape, a value shows only in a known
+        // field: not in another element, a name, or a name in another case.
+        for answer in [
+            "<Error><Code>AccessDenied</Code><Zq9XkP2m>x</Zq9XkP2m></Error>",
+            "<Error><Code>AccessDenied</Code><message>Zq9XkP2m</message></Error>",
+            "<Error><Code>AccessDenied</Code><Message2>Zq9XkP2m</Message2></Error>",
+            "<Error><Code>AccessDenied</Code><Zq9XkP2m/></Error>",
+        ] {
+            assert_eq!(
+                redact_message(&format!("{ANSWER_LEAD}{answer}")),
+                format!("{ANSWER_LEAD}<Error><Code>AccessDenied</Code></Error> (1 more not shown)"),
+                "{answer}"
+            );
+        }
+        // The first lead decides: a second one is part of the answer.
+        let twice = format!("{ANSWER_LEAD}<Error><Message>{ANSWER_LEAD}shown</Message></Error>");
+        assert_eq!(redact_message(&twice), twice);
+        let nested = format!("{ANSWER_LEAD}x Server returned error response: Zq9XkP2m");
+        assert_eq!(
+            redact_message(&nested),
+            format!("{ANSWER_LEAD}{ANSWER_NOT_SHOWN}")
+        );
+        // A lead without the status that follows it in `object_store`'s text.
+        assert_eq!(
+            redact_message("Server returned non-2xx status code: Zq9XkP2m"),
+            format!("Server returned non-2xx status code: {ANSWER_NOT_SHOWN}")
+        );
+    }
+
+    #[test]
+    fn redact_message_leaves_a_text_without_an_answer_as_it_is() {
+        for text in [
+            "",
+            "upstream failure",
+            "<Error><Code>AccessDenied</Code><Secret>x</Secret></Error>",
+            "Generic S3 error: Error performing GET http://h/b/k in 1ms - HTTP error: timeout",
+            "Server returned non-2xx status code: 304 Not Modified: ",
+            "Server returned non-2xx status code: 500 Internal Server Error: \n",
+            "Server returned error response: ",
+        ] {
+            assert_eq!(redact_message(text), text);
+        }
+    }
+
+    /// The two steps of a message: the answer is cut down first, then the
+    /// URLs of what is left are redacted, those in a `Message` too.
+    #[test]
+    fn redact_message_cuts_the_answer_then_redacts_the_urls() {
+        let text = "Error performing GET http://user:pass@h/b/k in 1ms - Server returned non-2xx \
+                    status code: 403 Forbidden: <Error><Message>no access to \
+                    https://h/b/k?X-Amz-Signature=deadbeef</Message><Resource>https://u:p@h/k\
+                    </Resource></Error>";
+        assert_eq!(
+            redact_message(text),
+            "Error performing GET http://<redacted>@h/b/k in 1ms - Server returned non-2xx \
+             status code: 403 Forbidden: <Error><Message>no access to https://h/b/k?<redacted>\
+             </Message></Error> (1 more not shown)"
+        );
+    }
+
+    /// The store runs it, and the error runs it again where it becomes a
+    /// Python exception: the second pass must find the first one's output
+    /// in order, the count of what was left out included.
+    #[test]
+    fn redact_message_changes_nothing_on_a_second_pass() {
+        for answer in [
+            "<Error><Code>AccessDenied</Code></Error>",
+            "<Error><Code>AccessDenied</Code><Secret>x</Secret><Other/></Error>",
+            "<Error><Message>see https://u:p@h/k?sig=1 now</Message><Token-0>x</Token-0></Error>",
+            "<html>403</html>",
+            "<Error><Code>AccessDenied</Code></Error> (x more not shown)",
+        ] {
+            let once = redact_message(&format!("{ANSWER_LEAD}{answer}"));
+            assert_eq!(redact_message(&once), once, "{answer}");
+        }
+        // A count is carried, and only a number is one.
+        assert_eq!(
+            redact_message(&format!(
+                "{ANSWER_LEAD}<Error><Code>A</Code><B>x</B></Error> (2 more not shown)"
+            )),
+            format!("{ANSWER_LEAD}<Error><Code>A</Code></Error> (3 more not shown)")
+        );
+        assert_eq!(
+            redact_message(&format!(
+                "{ANSWER_LEAD}<Error><Code>A</Code></Error> (Zq9XkP2m more not shown)"
+            )),
+            format!("{ANSWER_LEAD}{ANSWER_NOT_SHOWN}")
+        );
+    }
+
+    /// A session on a store icechunk reads with `object_store`: icechunk's
+    /// context follows the answer, and goes with it.
+    #[test]
+    fn redact_message_reads_an_answer_that_icechunk_context_follows() {
+        let context =
+            "\n\ncontext:\n   0: icechunk::storage::get_object\n           with key=\"k\"\n";
+        assert_eq!(
+            redact_message(&format!(
+                "object store error {ANSWER_LEAD}<Error><Code>AccessDenied</Code>\
+                 <Details>Zq9XkP2m</Details></Error>{context}"
+            )),
+            format!(
+                "object store error {ANSWER_LEAD}<Error><Code>AccessDenied</Code></Error> \
+                 (1 more not shown)"
+            )
+        );
+        // Context inside the answer cuts it short: it is not shown.
+        assert_eq!(
+            redact_message(&format!(
+                "{ANSWER_LEAD}<Error><Code>AccessDenied</Code>{context}<Message>Zq9XkP2m</Message>\
+                 </Error>"
+            )),
+            format!("{ANSWER_LEAD}{ANSWER_NOT_SHOWN}")
+        );
+        // Without an answer, icechunk's context stays as it was.
+        let plain = format!("object store error service error{context}");
+        assert_eq!(redact_message(&plain), plain);
     }
 }

@@ -24,7 +24,7 @@ use zarrs_storage::{
     StorePrefix,
 };
 
-use crate::error::redact_secrets;
+use crate::error::{redact_message, redact_secrets};
 
 /// `store`, with every string of `secrets` replaced by `<redacted>` in the
 /// errors it returns. `store` itself when there is none to replace.
@@ -46,16 +46,24 @@ struct Redacting {
 }
 
 impl Redacting {
+    /// `text`, of an error of the store, without the secrets. The answer of
+    /// the server is cut down first ([`redact_message`]): a key that is part
+    /// of the words that lead to it (`status`, `code`) would hide where it
+    /// starts from the same step where the error becomes a Python exception.
+    fn clean(&self, text: &str) -> String {
+        redact_secrets(&redact_message(text), &self.secrets)
+    }
+
     /// `err` without the secrets. Only the two kinds that carry the text of
     /// an `object_store` error can hold one (`store::storage_error`,
     /// `zarrs_object_store`); the others are built from keys and prefixes.
     /// An I/O error that holds none is handed on as it is, with its source.
     fn redact(&self, err: StorageError) -> StorageError {
         match err {
-            StorageError::Other(text) => StorageError::Other(redact_secrets(&text, &self.secrets)),
+            StorageError::Other(text) => StorageError::Other(self.clean(&text)),
             StorageError::IOError(err) => {
                 let text = err.to_string();
-                let redacted = redact_secrets(&text, &self.secrets);
+                let redacted = self.clean(&text);
                 if redacted == text {
                     StorageError::IOError(err)
                 } else {
@@ -275,6 +283,28 @@ mod tests {
                 assert!(!format!("{err:?}").contains(KEY_ID), "{err:?}");
             }
         });
+    }
+
+    /// A key that is part of the words `object_store` leads to the answer
+    /// of a server with: the answer is cut down before the key is taken
+    /// out, which would hide where it starts.
+    #[test]
+    fn the_answer_of_a_server_is_cut_down_before_the_keys_are_taken_out() {
+        let store = Redacting {
+            store: Arc::new(Failing(echoed)),
+            secrets: vec!["status".to_string(), "Code".to_string()],
+        };
+        let text = "Error performing GET http://h/b/k in 1ms - Server returned non-2xx status \
+                    code: 403 Forbidden: <Error><Code>Denied</Code><Token-0>Zq9XkP2m</Token-0>\
+                    </Error>";
+        let cleaned = store.clean(text);
+        assert_eq!(
+            cleaned,
+            "Error performing GET http://h/b/k in 1ms - Server returned non-2xx <redacted> \
+             code: 403 Forbidden: <Error><<redacted>>Denied</<redacted>></Error> (1 more not shown)"
+        );
+        // Where the error becomes a Python exception, nothing comes back.
+        assert_eq!(redact_message(&cleaned), cleaned);
     }
 
     #[test]

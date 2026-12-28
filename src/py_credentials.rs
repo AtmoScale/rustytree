@@ -115,10 +115,9 @@ fn call_pickled<'py>(py: Python<'py>, pickled: &[u8]) -> PyResult<Bound<'py, PyA
 ///
 /// icechunk logs this text (`RUSTYTREE_LOG`), and the callback's exception
 /// can name the URL it asked for credentials at, signed or with a userinfo:
-/// the text goes through [`crate::error::redact_urls`] (#314).
+/// the text goes through [`crate::error::redact_message`] (#314).
 fn refresh_error(provider: &str, err: &PyErr) -> String {
-    let err = err.to_string();
-    let err = crate::error::redact_urls(&err);
+    let err = crate::error::redact_message(&err.to_string());
     format!(
         "rustytree could not run the Python credential callback embedded in this \
          icechunk session to refresh {provider} credentials ({err}). This session \
