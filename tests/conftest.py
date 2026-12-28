@@ -448,6 +448,16 @@ class S3Stub(ThreadingHTTPServer):
         #: The access key id that signed each object request, with its key
         #: (`None` for an unsigned request).
         self.signers: list[tuple[str, str | None]] = []
+        #: The keys of the conditional requests (`If-None-Match`) answered
+        #: with a 304 and no body.
+        self.not_modified: list[str] = []
+        #: The client's port, one per connection, of each object request.
+        self.ports: list[int] = []
+        #: Client ports whose requests get no answer, and no closed
+        #: connection either, until the server stops: a connection that died
+        #: without a word.
+        self.silent_ports: set[int] = set()
+        self.stopping = threading.Event()
 
     def put_tree(self, directory: Path, prefix: str) -> None:
         """Upload every file under `directory` with its relative path as the
@@ -484,7 +494,9 @@ class _S3Handler(BaseHTTPRequestHandler):
 
     def _serve(self, body: bool) -> None:
         self.server.requests.append(self.requestline)
-        raw_path, _, raw_query = self.path.partition("?")
+        # A client that takes this server for a proxy sends the whole URL.
+        target = re.sub(r"^http://[^/]+", "", self.path)
+        raw_path, _, raw_query = target.partition("?")
         bucket, _, key = urllib.parse.unquote(raw_path).lstrip("/").partition("/")
         if bucket != S3_BUCKET:
             return self._reply(404, b"<Error><Code>NoSuchBucket</Code></Error>", body)
@@ -492,6 +504,11 @@ class _S3Handler(BaseHTTPRequestHandler):
             return self._list(urllib.parse.parse_qs(raw_query), body)
         requested = self.headers.get("Range")
         self.server.reads.append(S3Read(self.command, key, requested))
+        self.server.ports.append(self.client_address[1])
+        if self.client_address[1] in self.server.silent_ports:
+            self.server.stopping.wait()
+            self.close_connection = True
+            return
         signed = _CREDENTIAL.search(self.headers.get("Authorization") or "")
         self.server.signers.append((key, signed.group(1) if signed else None))
         if key in self.server.refused:
@@ -510,6 +527,9 @@ class _S3Handler(BaseHTTPRequestHandler):
             "ETag": f'"{hashlib.md5(data).hexdigest()}"',
             "Last-Modified": self.last_modified,
         }
+        if (self.headers.get("If-None-Match") or "").strip('"') == headers["ETag"].strip('"'):
+            self.server.not_modified.append(key)
+            return self._reply(304, b"", False, headers)
         if requested is None:
             return self._reply(200, data, body, headers)
         match = _RANGE.fullmatch(requested)
@@ -577,12 +597,21 @@ def s3(monkeypatch: pytest.MonkeyPatch) -> Iterator[S3Stub]:
     for name in list(os.environ):
         if name.upper().startswith("AWS_") or name.lower().endswith("_proxy"):
             monkeypatch.delenv(name)
+    with running_s3_stub() as server:
+        yield server
+
+
+@contextmanager
+def running_s3_stub() -> Iterator[S3Stub]:
+    """An `S3Stub` that serves until the block ends, which fails if it was
+    sent a request it could not serve."""
     server = S3Stub()
     thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
     thread.start()
     try:
         yield server
     finally:
+        server.stopping.set()
         server.shutdown()
         server.server_close()
         thread.join()

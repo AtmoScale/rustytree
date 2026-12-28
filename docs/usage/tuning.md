@@ -51,10 +51,17 @@ sessions it builds in a process-wide cache keyed by those exact bytes:
   whichever session is cached under its bytes. Call
   `rustytree.clear_session_cache()` after changing the environment, or set
   `RUSTYTREE_NO_SESSION_CACHE`.
+- An anonymous open of a repository from its `s3://` URL (`"anon": True`) also
+  keeps the repository, with its connections, up to **8** of them. The next
+  open of the same URL and options asks S3 whether the repository changed. If
+  not, it reads neither the repository file nor a snapshot it has already
+  read. If it changed, the open reads the new file, so it always returns the
+  current tip of a branch. See
+  [Repeat opens of an `s3://` URL](#repeat-opens-of-an-s3-url).
 - Set the environment variable `RUSTYTREE_NO_SESSION_CACHE` (to any value) to
-  bypass the cache: every open then builds a fresh session.
-- Call `rustytree.clear_session_cache()` to drop every cached session. Arrays
-  already opened keep their own reference to their session.
+  bypass both caches: every open then builds a fresh session.
+- Call `rustytree.clear_session_cache()` to drop every cached session and
+  repository. Arrays already opened keep their own reference to their session.
 
 ```python
 import icechunk
@@ -74,6 +81,48 @@ rustytree.clear_session_cache()                               # next open starts
 Like the tokio runtimes, cached sessions are not fork-safe: a process forked
 after an open must not reuse them (use the `spawn` start-method, see
 [Distributed compute](dask.md#distributed-compute-daskdistributed--coiled)).
+
+### Repeat opens of an `s3://` URL
+
+What an open of an icechunk repository from its URL reuses in the same process:
+
+| Credentials in `storage_options` | Reused by the next open |
+|---|---|
+| `"anon": True`, below a prefix | The connections, the repository file if it did not change, and the snapshots and manifests already read |
+| `"anon": True`, at the root of a bucket (`s3://bucket`) | Nothing |
+| None (environment) | Nothing: each open resolves the environment again |
+| `access_key_id` and `secret_access_key` | Nothing |
+
+- With `lazy_indexes=True` and a version already read, the question whether the
+  repository changed is the open's only request. A default open also reads its
+  index coordinates again, and another branch, tag or snapshot id its own
+  snapshot.
+- If that check does not finish within 5 seconds (a connection can die
+  unnoticed, for example when a laptop sleeps or changes network), the open
+  starts again with a new connection, as a first open does. What the open reads
+  after the check has icechunk's own, much longer timeouts.
+- The 5 seconds include downloading the repository file if it changed. On a slow
+  but healthy link that download can be cut, and the open then downloads the
+  file again from the start. This can repeat after every commit.
+- Memory: a kept repository holds at most 8 different snapshots, with the
+  manifests read for them. The ninth starts again from none. On KLOT (185
+  groups) one snapshot takes about 10 MB, so its repository holds up to about
+  80 MB, and eight like it up to about 640 MB. Opening 40 KLOT snapshots one
+  after the other took the process to 320 MB at most, as without kept
+  repositories (340 MB).
+- Those figures are for opens alone. The manifests of the variables you read
+  afterwards come on top, up to icechunk's limit of 15,000,000 chunk references
+  per repository.
+- Open trees of one repository share this cache. So a tree you keep open can
+  hold up to 8 snapshots (about 80 MB on KLOT), also after
+  `rustytree.clear_session_cache()`, until the tree and its arrays are dropped.
+- To reuse the connections with credentials, keep one icechunk `Repository`
+  and pass `repo.readonly_session("main").store` for each open, as above.
+- A kept repository is only for opens with the same options and the same
+  environment variables. A change of an `~/.aws` file is not noticed: call
+  `rustytree.clear_session_cache()` after one that matters to an anonymous
+  open (a region or an endpoint).
+- A repository in icechunk's version-1 format is not kept.
 
 ## Timing an open (`RUSTYTREE_TIMING`)
 

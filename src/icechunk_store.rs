@@ -16,7 +16,8 @@
 //!     bucket and prefix (#289), for an `s3://` URL given with `branch=`,
 //!     `tag=` or `snapshot_id=`. One client, one read of the `repo` object
 //!     (see [`open_session`]), and one snapshot download shared by the walk
-//!     and the manifest preload.
+//!     and the manifest preload. A repeat anonymous open reuses the client
+//!     and what it read (see [`LiveRepository`]).
 //!   - [`bundle_from_session_bytes`]: rehydrate a `Session` from msgpack
 //!     bytes produced by `icechunk-python`'s `PySession.as_bytes()`. The
 //!     primary path: users construct the icechunk Session themselves
@@ -37,27 +38,29 @@
 //! configuration or refreshable credentials.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
-use icechunk::asset_manager::AssetManager;
+use icechunk::asset_manager::{AssetManager, fetch_repo_info_from_path};
 use icechunk::config::ManifestPreloadCondition;
-use icechunk::format::format_constants::SpecVersionBin;
 use icechunk::format::repo_info::RepoInfo;
 use icechunk::format::snapshot::{NodeData, NodeSnapshot};
-use icechunk::format::{IcechunkFormatErrorKind, IcechunkResult, Path as NodePath, SnapshotId};
-use icechunk::refs::RefErrorKind;
-use icechunk::repository::{
-    DetectedSpecVersion, RepositoryError, RepositoryErrorKind, VersionInfo,
+use icechunk::format::{
+    IcechunkFormatErrorKind, IcechunkResult, Path as NodePath, REPO_INFO_FILE_PATH, SnapshotId,
 };
+use icechunk::refs::RefErrorKind;
+use icechunk::repository::{RepositoryError, RepositoryErrorKind, VersionInfo};
 use icechunk::session::Session;
 use icechunk::storage::{
-    S3Credentials, S3Options, S3StaticCredentials, Settings, StorageErrorKind,
-    new_local_filesystem_storage, new_s3_storage,
+    S3Credentials, S3Options, S3StaticCredentials, Settings, StorageContext, StorageErrorKind,
+    UNATTRIBUTED_LABELS, VersionInfo as ObjectVersion, new_local_filesystem_storage,
+    new_s3_storage,
 };
 use icechunk::virtual_chunks::VirtualChunkResolver;
 use icechunk::{Repository, RepositoryConfig};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Semaphore};
 use zarrs_icechunk::AsyncIcechunkStore;
 use zarrs_storage::AsyncReadableListableStorage;
 
@@ -215,59 +218,198 @@ fn open_error(
     }
 }
 
+/// A version-2 repository as one version of its `repo` object describes it,
+/// with the storage it was read through: what icechunk's `Repository` holds,
+/// and the `RepoInfo` read last.
+///
+/// Kept in [`LIVE_REPOSITORIES`] between opens. Nothing in it says what a
+/// branch points at now: every open asks for `repo` again
+/// ([`read_repository`]), on the condition that it is no longer
+/// `object_version`.
+struct LiveRepository {
+    /// Holds the HTTP client and its connections.
+    storage: Arc<dyn icechunk::Storage + Send + Sync>,
+    /// The version (`ETag`) of the `repo` object `repo_info` was read from.
+    object_version: ObjectVersion,
+    repo_info: Arc<RepoInfo>,
+    config: RepositoryConfig,
+    settings: Settings,
+    /// Behind a lock because opens of one repository can run at once.
+    assets: Mutex<Assets>,
+}
+
+/// The asset manager the sessions of a [`LiveRepository`] share, and the
+/// snapshots opened through it.
+struct Assets {
+    /// Caches the snapshots and manifests its sessions read.
+    manager: Arc<AssetManager>,
+    /// At most [`SNAPSHOTS_PER_ASSET_MANAGER`].
+    snapshots: Vec<SnapshotId>,
+}
+
+/// How many different snapshots of a kept repository one asset manager
+/// serves before a new one takes its place.
+///
+/// An asset manager keeps the decoded snapshots and manifests it read up to
+/// icechunk's own limits (500,000 nodes, 15,000,000 chunk references), so
+/// without this a loop over the versions of one repository would keep them
+/// all. icechunk's limits stay as they are: a session serializes them.
+const SNAPSHOTS_PER_ASSET_MANAGER: usize = 8;
+
+/// How long an open waits for a kept repository's `repo` object, a changed
+/// one's download included, before it reads it through a new client instead.
+/// It bounds only that read: what the open reads after it through the kept
+/// client has icechunk's own timeouts.
+///
+/// The request goes out on a connection that may have died without a word
+/// since (a suspended laptop, another network), and icechunk waits 10
+/// minutes for an answer. The answer to an unchanged object is one round
+/// trip, tens of milliseconds; 5 s leaves room for four lost packets in a
+/// row (TCP resends after about 0.2, 0.6, 1.4 and 3 s). A store that is
+/// alive but slower costs the open these 5 s, never its result: the read
+/// through the new client has no limit but icechunk's. A link too slow to
+/// download a changed `repo` in 5 s pays that after every commit.
+const KEPT_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+impl LiveRepository {
+    /// The asset manager for a session on `snapshot_id`: the current one,
+    /// unless that snapshot would be one too many for it.
+    fn asset_manager(&self, snapshot_id: &SnapshotId) -> Arc<AssetManager> {
+        // Every state the lock can be left in is a valid one.
+        let mut assets = self.assets.lock().unwrap_or_else(PoisonError::into_inner);
+        if !assets.snapshots.contains(snapshot_id) {
+            if assets.snapshots.len() >= SNAPSHOTS_PER_ASSET_MANAGER {
+                // The same storage and limits with empty caches. Sessions
+                // already open keep the old one until they are dropped.
+                let manager = &assets.manager;
+                assets.manager = Arc::new(manager.clone_for_spec_version(manager.spec_version()));
+                assets.snapshots.clear();
+            }
+            assets.snapshots.push(snapshot_id.clone());
+        }
+        Arc::clone(&assets.manager)
+    }
+}
+
+/// Read the `repo` object of `storage`, or return `known` if it still has
+/// the version `known` was read from. `None` when there is no such object: no
+/// repository, or one of version 1.
+///
+/// One request, as icechunk's `AssetManager::fetch_repo_info` sends it.
+async fn read_repository(
+    storage: Arc<dyn icechunk::Storage + Send + Sync>,
+    known: Option<Arc<LiveRepository>>,
+) -> std::result::Result<Option<Arc<LiveRepository>>, RepositoryErrorKind> {
+    let settings = storage.default_settings().await.map_err(|err| err.kind)?;
+    let read = fetch_repo_info_from_path(
+        storage.as_ref(),
+        &StorageContext::without_node(&settings, &UNATTRIBUTED_LABELS),
+        REPO_INFO_FILE_PATH,
+        known.as_ref().map(|known| &known.object_version),
+        &Arc::new(Semaphore::new(1)),
+    )
+    .await;
+    let (repo_info, object_version) = match read {
+        Ok(Some((repo_info, object_version, _header))) => (repo_info, object_version),
+        Ok(None) => return Ok(known),
+        Err(RepositoryError {
+            kind: RepositoryErrorKind::RepositoryDoesntExist,
+            ..
+        }) => return Ok(None),
+        Err(err) => return Err(err.kind),
+    };
+    let spec_version = repo_info.spec_version().map_err(|err| err.kind)?;
+    let (config, settings) = stored_config(&repo_info, settings).map_err(|err| err.kind)?;
+    let asset_manager = Arc::new(AssetManager::new_with_config(
+        Arc::clone(&storage),
+        settings.clone(),
+        spec_version,
+        config.caching(),
+        config.compression().level(),
+        config.max_concurrent_requests(),
+        config.max_concurrent_decodes(),
+    ));
+    Ok(Some(Arc::new(LiveRepository {
+        storage,
+        object_version,
+        repo_info,
+        config,
+        settings,
+        assets: Mutex::new(Assets {
+            manager: asset_manager,
+            snapshots: Vec::new(),
+        }),
+    })))
+}
+
+/// The repository [`LIVE_REPOSITORIES`] holds under `key`, its `repo` object
+/// checked with S3. `None` when the caller has to read `repo` through a new
+/// client: nothing is held, there was no answer within [`KEPT_READ_TIMEOUT`],
+/// the read failed, or the object is gone.
+///
+/// The entry is dropped when there was no answer or no object. After an
+/// error it stays: if the read through a new client works, that takes its
+/// place, and if it fails the same way (a refusal), nothing is wrong with it.
+async fn read_kept_repository(key: &[u8]) -> Option<Arc<LiveRepository>> {
+    let kept = LIVE_REPOSITORIES.get(key)?;
+    let read = read_repository(Arc::clone(&kept.storage), Some(kept));
+    match tokio::time::timeout(KEPT_READ_TIMEOUT, read).await {
+        Ok(Ok(Some(repository))) => Some(repository),
+        Ok(Err(_)) => None,
+        Ok(Ok(None)) | Err(_) => {
+            LIVE_REPOSITORIES.remove(key);
+            None
+        }
+    }
+}
+
 /// Open `storage` as an icechunk repository and a read-only session on
 /// `version` of it: the session `Repository::open` and `readonly_session`
 /// give, with the `repo` object of a version-2 repository read once.
 ///
 /// icechunk's two calls each download `repo`, one after the other: the first
 /// for the format version and the stored configuration, the second to resolve
-/// `version`. `Repository::fetch_spec_version` hands out the `RepoInfo` it
-/// read, which answers both. A version-1 repository has no `repo` object and
-/// goes through icechunk's own two calls.
+/// `version`. [`read_repository`] reads it once and answers both. A version-1
+/// repository has no `repo` object and goes through icechunk's own two calls.
+///
+/// With a `live_key`, the repository [`LIVE_REPOSITORIES`] holds under it is
+/// used if S3 confirms it ([`read_kept_repository`]). Otherwise everything
+/// goes through `storage`, as without a key, and the repository read is kept.
 async fn open_session(
     storage: Arc<dyn icechunk::Storage + Send + Sync>,
     version: &VersionInfo,
     location: &str,
     secrets: &[String],
+    live_key: Option<&[u8]>,
 ) -> Result<Session> {
     let failed =
         |step, kind: &RepositoryErrorKind| open_error(kind, step, location, version, secrets);
-    let not_opened = |err: RepositoryError| failed(OpenStep::Repository, &err.kind);
 
-    let settings = storage
-        .default_settings()
-        .await
-        .map_err(|err| failed(OpenStep::Repository, &err.kind.into()))?;
-    let detected = Repository::fetch_spec_version(Arc::clone(&storage), Some(settings.clone()))
-        .await
-        .map_err(not_opened)?;
-    match detected {
-        None => Err(repository_not_found(location)),
-        Some(DetectedSpecVersion::V2Plus {
-            version: spec_version,
-            repo_info,
-            ..
-        }) => {
-            let (config, settings) = stored_config(&repo_info, settings)
-                .map_err(|err| failed(OpenStep::Repository, &err.kind.into()))?;
-            let snapshot_id = resolve_version(&repo_info, version)
-                .map_err(|kind| failed(OpenStep::Session, &kind))?;
-            Ok(session_at(
-                storage,
-                spec_version,
-                config,
-                settings,
-                snapshot_id,
-            ))
+    let kept = match live_key {
+        Some(key) => read_kept_repository(key).await,
+        None => None,
+    };
+    let read = match kept {
+        Some(kept) => Some(kept),
+        None => read_repository(Arc::clone(&storage), None)
+            .await
+            .map_err(|kind| failed(OpenStep::Repository, &kind))?,
+    };
+    if let Some(repository) = read {
+        if let Some(key) = live_key {
+            LIVE_REPOSITORIES.replace(key, Arc::clone(&repository));
         }
-        Some(DetectedSpecVersion::V1) => Repository::open(storage)
-            .execute()
-            .await
-            .map_err(not_opened)?
-            .readonly_session(version)
-            .await
-            .map_err(|err| failed(OpenStep::Session, &err.kind)),
+        let snapshot_id = resolve_version(&repository.repo_info, version)
+            .map_err(|kind| failed(OpenStep::Session, &kind))?;
+        return Ok(session_at(&repository, snapshot_id));
     }
+    Repository::open(storage)
+        .execute()
+        .await
+        .map_err(|err| failed(OpenStep::Repository, &err.kind))?
+        .readonly_session(version)
+        .await
+        .map_err(|err| failed(OpenStep::Session, &err.kind))
 }
 
 /// The configuration `Repository::open` gives a repository when the caller
@@ -312,35 +454,26 @@ fn resolve_version(
 }
 
 /// The read-only session on `snapshot_id` that `Repository::readonly_session`
-/// builds for a repository with `config`, whose storage settings are
-/// `settings`, and no authorized virtual chunk container, its manifest
-/// preload started.
-fn session_at(
-    storage: Arc<dyn icechunk::Storage + Send + Sync>,
-    spec_version: SpecVersionBin,
-    config: RepositoryConfig,
-    settings: Settings,
-    snapshot_id: SnapshotId,
-) -> Session {
-    let asset_manager = Arc::new(AssetManager::new_with_config(
-        Arc::clone(&storage),
-        settings.clone(),
-        spec_version,
-        config.caching(),
-        config.compression().level(),
-        config.max_concurrent_requests(),
-        config.max_concurrent_decodes(),
-    ));
+/// builds for `repository` with no authorized virtual chunk container, its
+/// manifest preload started.
+fn session_at(repository: &LiveRepository, snapshot_id: SnapshotId) -> Session {
+    let LiveRepository {
+        storage,
+        config,
+        settings,
+        ..
+    } = repository;
+    let asset_manager = repository.asset_manager(&snapshot_id);
     let virtual_resolver = Arc::new(VirtualChunkResolver::new(
         config.virtual_chunk_containers().cloned(),
         HashMap::new(),
         settings.clone(),
     ));
-    preload_manifests(&config, Arc::clone(&asset_manager), snapshot_id.clone());
+    preload_manifests(config, Arc::clone(&asset_manager), snapshot_id.clone());
     Session::create_readonly_session(
-        config,
-        settings,
-        storage,
+        config.clone(),
+        settings.clone(),
+        Arc::clone(storage),
         asset_manager,
         virtual_resolver,
         snapshot_id,
@@ -436,7 +569,7 @@ pub(crate) async fn open_local_icechunk(
             "icechunk: failed to open local-filesystem storage at {location}: {err}"
         ))
     })?;
-    let session = open_session(storage, version, &location, &[]).await?;
+    let session = open_session(storage, version, &location, &[], None).await?;
     Ok(bundle(session))
 }
 
@@ -561,10 +694,11 @@ pub(crate) fn s3_bool_option(key: &str, value: &str) -> Result<bool> {
 /// what `icechunk-python` pickles), for a handle to reopen the store from in
 /// another process; the live session is then also put in the session cache
 /// under them, so a handle revived from a pickle in this process reads
-/// through it. With environment credentials it replaces an entry cached
-/// under equal bytes, which may hold older credentials; an anonymous open
-/// returns the cached session instead. With static keys there are no bytes: they would hold the
-/// keys, and rustytree puts no secret of its own making into a pickle.
+/// through it. It takes the place of an entry cached under equal bytes, whose
+/// client may date from another environment (credentials, endpoint, proxy) or
+/// hold dead connections. With static keys there are no bytes: they would
+/// hold the keys, and rustytree puts no secret of its own making into a
+/// pickle.
 pub(crate) async fn open_s3_icechunk(
     bucket: &str,
     prefix: &str,
@@ -586,13 +720,11 @@ pub(crate) async fn open_s3_icechunk(
         .collect(),
         _ => Vec::new(),
     };
+    let from_env = matches!(credentials, S3Credentials::FromEnv);
+    let anonymous = matches!(credentials, S3Credentials::Anonymous);
     // Only credentials known to hold no secret may be serialized: anything
     // else, static keys today, gets no session bytes.
-    let serializable = matches!(
-        credentials,
-        S3Credentials::Anonymous | S3Credentials::FromEnv
-    );
-    let from_env = matches!(credentials, S3Credentials::FromEnv);
+    let serializable = anonymous || from_env;
     let storage = new_s3_storage(
         config,
         bucket.to_string(),
@@ -608,7 +740,16 @@ pub(crate) async fn open_s3_icechunk(
             redact_secrets(&err.kind.to_string(), &secrets)
         ))
     })?;
-    let session = open_session(storage, version, &location, &secrets)
+    // Not for environment credentials, which each open resolves anew, nor for
+    // static keys, which the key would hold. Nor at the root of a bucket:
+    // there a storage finds out once which of icechunk's two key layouts the
+    // repository has, and a kept one would never see the other.
+    let live_key = if anonymous && !prefix.is_empty() && session_cache_enabled() {
+        live_repository_key(storage.as_ref())
+    } else {
+        None
+    };
+    let session = open_session(storage, version, &location, &secrets, live_key.as_deref())
         .await
         .map_err(|err| hint_at_region(err, region_unset))?;
     if !serializable {
@@ -621,20 +762,14 @@ pub(crate) async fn open_s3_icechunk(
         ))
     })?;
     let bundle = bundle(session);
-    let bundle = if !session_cache_enabled() {
-        bundle
-    } else if from_env {
-        // The bytes of an environment session say `from_env`, not which
-        // keys the environment held: an entry already cached under them may
-        // sign with the keys of an earlier open. The session just opened
-        // resolved today's, so it takes the entry's place.
+    if session_cache_enabled() {
+        // The bytes do not say in which environment a client was built: an
+        // entry already cached under them may sign with the keys of an
+        // earlier open, or read from another endpoint. This session is of
+        // today's, so it takes the entry's place. It loses nothing by that: a
+        // kept repository's sessions share one asset manager.
         SESSION_CACHE.replace(&bytes, bundle.clone());
-        bundle
-    } else {
-        // Anonymous sessions with equal bytes are interchangeable: the
-        // cached one, if any, is kept and used.
-        SESSION_CACHE.insert(&bytes, bundle)
-    };
+    }
     Ok((bundle, Some(bytes)))
 }
 
@@ -676,9 +811,6 @@ const SESSION_CACHE_CAPACITY: usize = 8;
 /// cache: every open then builds a fresh session as before the cache existed.
 const NO_SESSION_CACHE_ENV: &str = "RUSTYTREE_NO_SESSION_CACHE";
 
-/// Session bytes paired with the live bundle they opened.
-type SessionCacheEntry = (Vec<u8>, IcechunkBundle);
-
 /// A least-recently-used cache of live icechunk sessions, keyed by the exact
 /// session bytes.
 ///
@@ -703,7 +835,7 @@ type SessionCacheEntry = (Vec<u8>, IcechunkBundle);
 /// bytes whatever keys each resolved, and a lookup returns the one cached
 /// first, signing with the keys it resolved (the AWS SDK keeps them until
 /// they expire). A session rustytree opens itself from a URL takes the
-/// entry's place instead ([`SessionCache::replace`]); for a session the user
+/// entry's place instead ([`LruCache::replace`]); for a session the user
 /// passes, the older one is reused until the cache is cleared. rustytree only
 /// reads through a cached session and never mutates it.
 ///
@@ -711,21 +843,25 @@ type SessionCacheEntry = (Vec<u8>, IcechunkBundle);
 /// the back, and an insert into a full cache evicts the front. The capacity is
 /// small, so a linear scan of a `Vec` is cheaper than a map plus a list. The
 /// lock is never held across `Session::from_bytes` or an `.await`.
-struct SessionCache {
-    entries: Mutex<Vec<SessionCacheEntry>>,
+type SessionCache = LruCache<IcechunkBundle>;
+
+/// A thread-safe cache of at most [`SESSION_CACHE_CAPACITY`] values, least
+/// recently used dropped first: [`SESSION_CACHE`] and [`LIVE_REPOSITORIES`].
+struct LruCache<V> {
+    entries: Mutex<Vec<(Vec<u8>, V)>>,
 }
 
-/// Return the bundle for `key` from the locked entries and move its entry to
+/// Return the value for `key` from the locked entries and move its entry to
 /// the back (most recently used).
-fn touch(entries: &mut Vec<SessionCacheEntry>, key: &[u8]) -> Option<IcechunkBundle> {
+fn touch<V: Clone>(entries: &mut Vec<(Vec<u8>, V)>, key: &[u8]) -> Option<V> {
     let index = entries.iter().position(|(k, _)| k == key)?;
     let entry = entries.remove(index);
-    let bundle = entry.1.clone();
+    let value = entry.1.clone();
     entries.push(entry);
-    Some(bundle)
+    Some(value)
 }
 
-impl SessionCache {
+impl<V: Clone> LruCache<V> {
     const fn new() -> Self {
         Self {
             entries: Mutex::new(Vec::new()),
@@ -734,43 +870,42 @@ impl SessionCache {
 
     /// Lock the entries, recovering from a poisoned lock: a panic in another
     /// thread cannot leave the `Vec` in a state that breaks a later lookup.
-    fn lock(&self) -> MutexGuard<'_, Vec<SessionCacheEntry>> {
+    fn lock(&self) -> MutexGuard<'_, Vec<(Vec<u8>, V)>> {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Return the cached bundle for `key` and mark it most recently used.
-    fn get(&self, key: &[u8]) -> Option<IcechunkBundle> {
+    /// Return the cached value for `key` and mark it most recently used.
+    fn get(&self, key: &[u8]) -> Option<V> {
         touch(&mut self.lock(), key)
     }
 
-    /// Insert `bundle` under `key` as the most recently used entry and return
-    /// the bundle callers should use.
+    /// Insert `value` under `key` as the most recently used entry and return
+    /// the value callers should use.
     ///
     /// When another thread inserted the same key between our miss and this
-    /// call, its bundle wins and is returned, so every caller shares one live
-    /// session. An entry evicted to make room is dropped after the lock is
-    /// released.
-    fn insert(&self, key: &[u8], bundle: IcechunkBundle) -> IcechunkBundle {
+    /// call, its value wins and is returned, so every caller shares one. An
+    /// entry evicted to make room is dropped after the lock is released.
+    fn insert(&self, key: &[u8], value: V) -> V {
         let mut entries = self.lock();
         if let Some(existing) = touch(&mut entries, key) {
             return existing;
         }
         let evicted = (entries.len() >= SESSION_CACHE_CAPACITY).then(|| entries.remove(0));
-        entries.push((key.to_vec(), bundle.clone()));
+        entries.push((key.to_vec(), value.clone()));
         drop(entries);
         drop(evicted);
-        bundle
+        value
     }
 
-    /// Put `bundle` under `key` as the most recently used entry, in place of
-    /// any entry already there: later lookups of `key` get `bundle`. The
+    /// Put `value` under `key` as the most recently used entry, in place of
+    /// any entry already there: later lookups of `key` get `value`. The
     /// replaced (or evicted) entry is dropped after the lock is released;
     /// arrays opened through it keep their own reference to it.
     ///
-    /// For a session just opened whose bytes do not tell which credentials
-    /// it holds (environment credentials, #289): an older entry under the
-    /// same bytes may hold the credentials the environment had before.
-    fn replace(&self, key: &[u8], bundle: IcechunkBundle) {
+    /// For a session just opened from a URL (#289), whose bytes do not tell in
+    /// which environment its client was built: an older entry under the same
+    /// bytes may hold the credentials or the endpoint of before.
+    fn replace(&self, key: &[u8], value: V) {
         let mut entries = self.lock();
         let replaced = entries
             .iter()
@@ -778,11 +913,35 @@ impl SessionCache {
             .map(|index| entries.remove(index));
         let evicted = (replaced.is_none() && entries.len() >= SESSION_CACHE_CAPACITY)
             .then(|| entries.remove(0));
-        entries.push((key.to_vec(), bundle));
+        entries.push((key.to_vec(), value));
         drop(entries);
         drop((replaced, evicted));
     }
 
+    /// Drop the entry of `key`, if any, after the lock is released.
+    fn remove(&self, key: &[u8]) {
+        let mut entries = self.lock();
+        let removed = entries
+            .iter()
+            .position(|(k, _)| k == key)
+            .map(|index| entries.remove(index));
+        drop(entries);
+        drop(removed);
+    }
+
+    /// Drop every cached value. The entries are released after the lock.
+    fn clear(&self) {
+        let drained = std::mem::take(&mut *self.lock());
+        drop(drained);
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.lock().len()
+    }
+}
+
+impl SessionCache {
     /// Return the bundle for `bytes`, opening and caching it on a miss. With
     /// `enabled == false` the cache is bypassed and a fresh session is built.
     fn get_or_open(&self, bytes: &[u8], enabled: bool) -> Result<IcechunkBundle> {
@@ -797,22 +956,33 @@ impl SessionCache {
         let bundle = bundle_from_session_bytes(bytes)?;
         Ok(self.insert(bytes, bundle))
     }
-
-    /// Drop every cached session. The entries are released after the lock.
-    fn clear(&self) {
-        let drained = std::mem::take(&mut *self.lock());
-        drop(drained);
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.lock().len()
-    }
 }
 
 /// The process-wide session cache. Like the tokio runtime (`crate::runtime`),
 /// its live sessions are not fork-safe: a forked child must not reuse them.
 static SESSION_CACHE: SessionCache = SessionCache::new();
+
+/// The repositories of the last anonymous `s3://` opens, keyed by
+/// [`live_repository_key`], for the next open of the same URL to reuse
+/// (#289). Not fork-safe either.
+static LIVE_REPOSITORIES: LruCache<Arc<LiveRepository>> = LruCache::new();
+
+/// The key of the repository in `storage` among [`LIVE_REPOSITORIES`]: the
+/// storage as icechunk serializes it (bucket, prefix, options, kind of
+/// credentials), then a hash of this process's environment. The AWS SDK reads
+/// the region, the endpoint and the proxy from the environment when it builds
+/// a client, so an open after any change to it builds a new one.
+///
+/// Only for a storage with anonymous credentials: static keys would be in the
+/// key. `None`, so not kept, if icechunk cannot serialize the storage.
+fn live_repository_key(storage: &(dyn icechunk::Storage + Send + Sync)) -> Option<Vec<u8>> {
+    /// Seeded per process, so the hash tells nothing about the variables.
+    static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    let environment: Vec<_> = std::env::vars_os().collect();
+    let mut key = rmp_serde::to_vec(storage).ok()?;
+    key.extend(HASHER.hash_one(&environment).to_le_bytes());
+    Some(key)
+}
 
 /// Whether the session cache is in use: true unless the
 /// `RUSTYTREE_NO_SESSION_CACHE` environment variable is set (to any value).
@@ -830,17 +1000,20 @@ pub(crate) fn cached_bundle_from_session_bytes(bytes: &[u8]) -> Result<IcechunkB
     SESSION_CACHE.get_or_open(bytes, session_cache_enabled())
 }
 
-/// Drop every session held by the process-wide session cache. Bundles already
-/// handed out (for example to open arrays) stay alive until their last user
-/// drops them; only the cache's references are released.
+/// Drop every session held by the process-wide session cache, and every live
+/// repository. Bundles already handed out (for example to open arrays) stay
+/// alive until their last user drops them; only the caches' references are
+/// released.
 pub(crate) fn clear_session_cache() {
     SESSION_CACHE.clear();
+    LIVE_REPOSITORIES.clear();
 }
 
 #[cfg(test)]
 mod tests {
     use icechunk::ObjectStoreConfig;
     use icechunk::config::{CachingConfig, CompressionConfig};
+    use icechunk::format::format_constants::SpecVersionBin;
     use icechunk::virtual_chunks::VirtualChunkContainer;
 
     use super::*;
@@ -895,7 +1068,8 @@ mod tests {
     /// `open_session` puts together the session icechunk's own
     /// `Repository::open` and `readonly_session` give: the serialized
     /// sessions are equal, for each kind of version, with and without a
-    /// stored configuration. That covers what a session serializes: the
+    /// stored configuration, also for a repository kept from an earlier open.
+    /// That covers what a session serializes: the
     /// configuration, the storage and its settings, the limits of the asset
     /// manager, the virtual chunk resolver and the snapshot id. It does not
     /// cover the manifest preload, which leaves no trace in the session: the
@@ -959,16 +1133,48 @@ mod tests {
                     VersionInfo::SnapshotId(id),
                 ] {
                     let expected = repo.readonly_session(&version).await.expect("session");
-                    let session = open_session(Arc::clone(&storage), &version, "here", &[])
-                        .await
-                        .expect("open session");
-                    assert_eq!(
-                        session.as_bytes().expect("bytes"),
-                        expected.as_bytes().expect("bytes"),
-                        "{version:?}, {spec_version}, {config:?}"
-                    );
+                    // The second open under the key reuses what the first read.
+                    let live_key = tmp.as_os_str().as_encoded_bytes();
+                    for live_key in [None, Some(live_key), Some(live_key)] {
+                        let session =
+                            open_session(Arc::clone(&storage), &version, "here", &[], live_key)
+                                .await
+                                .expect("open session");
+                        assert_eq!(
+                            session.as_bytes().expect("bytes"),
+                            expected.as_bytes().expect("bytes"),
+                            "{version:?}, {spec_version}, {config:?}, {live_key:?}"
+                        );
+                    }
                 }
             });
+        }
+    }
+
+    /// Two storages share a live repository only if nothing about them differs.
+    #[test]
+    fn live_repository_keys_differ_with_the_storage() {
+        let key = |bucket: &str, prefix: &str, region: &str| {
+            let storage = new_s3_storage(
+                S3Options::default().with_region(region),
+                bucket.to_string(),
+                Some(prefix.to_string()),
+                Some(S3Credentials::Anonymous),
+                Vec::new(),
+                Vec::new(),
+                None,
+            )
+            .expect("build S3 storage");
+            live_repository_key(storage.as_ref()).expect("a key")
+        };
+        let one = key("bucket", "prefix", "us-east-1");
+        assert_eq!(one, key("bucket", "prefix", "us-east-1"));
+        for other in [
+            key("other", "prefix", "us-east-1"),
+            key("bucket", "other", "us-east-1"),
+            key("bucket", "prefix", "eu-west-1"),
+        ] {
+            assert_ne!(one, other);
         }
     }
 
