@@ -14,8 +14,14 @@
 //!   - Zarr v2 metadata found in the store -> `NotImplementedError`
 //!   - everything else (catch-all upstream errors) -> `RuntimeError`
 //!
+//! Every message goes through [`redact_message`] on the way: of the answer
+//! of a server only the allowed fields are kept, and a URL loses its userinfo
+//! and its query string, which can be credentials (#314).
+//!
 //! Concrete `From<UpstreamError>` impls (zarrs, icechunk, `object_store`) land
 //! alongside the modules that introduce those dependencies.
+
+use std::borrow::Cow;
 
 use pyo3::exceptions::{
     PyKeyError, PyNotImplementedError, PyOSError, PyRuntimeError, PyValueError,
@@ -115,7 +121,7 @@ impl RustytreeError {
 
 impl From<RustytreeError> for PyErr {
     fn from(err: RustytreeError) -> Self {
-        let msg = err.to_string();
+        let msg = redact_message(&err.to_string());
         match err {
             RustytreeError::Io(_) => PyOSError::new_err(msg),
             RustytreeError::NotFound(_) | RustytreeError::NotInConsolidated(_) => {
@@ -306,7 +312,7 @@ fn redact_rejected_value(text: &str) -> String {
     };
     let (before, quoted) = text.split_at(open);
     let (quote, rest) = quoted.split_at(1);
-    let to_the_end = || format!("{before}{quote}<redacted>{quote}");
+    let to_the_end = || format!("{before}{quote}{REDACTED}{quote}");
 
     let built_by_serde = SERDE_VALUE_LEADS
         .iter()
@@ -330,7 +336,291 @@ fn redact_rejected_value(text: &str) -> String {
     if KNOWN_TAGS.contains(&value) {
         return text.to_owned();
     }
-    format!("{before}{quote}<redacted>{quote}{after}{tail}")
+    format!("{before}{quote}{REDACTED}{quote}{after}{tail}")
+}
+
+/// What a removed part of a message is replaced by.
+const REDACTED: &str = "<redacted>";
+
+/// `text` with every occurrence of each non-empty string of `secrets`
+/// replaced by `<redacted>`: the keys of one open, in the text of an error
+/// of its store (an icechunk repository opened by URL, a plain `s3://`
+/// store, #314).
+///
+/// The longest first: when one is part of another (`minio` and `minio123`),
+/// replacing the short one first would leave the rest of the long one.
+pub(crate) fn redact_secrets(text: &str, secrets: &[String]) -> String {
+    let mut secrets: Vec<&str> = secrets
+        .iter()
+        .map(String::as_str)
+        .filter(|secret| !secret.is_empty())
+        .collect();
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    secrets.into_iter().fold(text.to_string(), |text, secret| {
+        text.replace(secret, REDACTED)
+    })
+}
+
+/// `text`, the message of an error, as Python may see it (#314): of the
+/// answer of a server only the allowed fields ([`ALLOWED_FIELDS`]), and no
+/// userinfo or query string in a URL ([`redact_urls`]), in what stands before
+/// the answer and in each field shown.
+///
+/// A second pass changes nothing: the store of a plain `s3://` open with keys
+/// runs it before it takes its keys out ([`redact_secrets`], which could
+/// break the text the answer is found by), and every error runs it again
+/// where it becomes a Python exception.
+pub(crate) fn redact_message(text: &str) -> String {
+    let Some((head, answer)) = split_answer(text) else {
+        return redact_urls(text).into_owned();
+    };
+    let shown = allowed_fields(answer);
+    let shown = shown.as_deref().unwrap_or(ANSWER_NOT_SHOWN);
+    format!("{}{shown}", redact_urls(head))
+}
+
+/// How `object_store` 0.14 leads to the body of the answer of a server, in
+/// the `Display` of its `client::retry::RequestError`, and whether the
+/// status and `": "` stand between the two (`403 Forbidden: `). The body is
+/// the rest of `object_store`'s text.
+const ANSWER_LEADS: [(&str, bool); 2] = [
+    ("Server returned non-2xx status code: ", true),
+    ("Server returned error response: ", false),
+];
+
+/// What icechunk puts after the text of an error (`ICError`'s `Display`): a
+/// session on a store that icechunk reads with `object_store` ends the
+/// answer of the server with it.
+const ICECHUNK_CONTEXT: &str = "\n\ncontext:\n";
+
+/// The elements of an S3 error document that are shown: what the error is,
+/// and what the support of the service asks for. Exact names only, as
+/// [`KNOWN_TAGS`]: every other element is left out, known or not
+/// (`AWSAccessKeyId`, `Token-0`, `StringToSign`, `CanonicalRequest` and their
+/// `...Bytes` forms, which hold the keys of the request, also in hex).
+/// `Message` is free text: S3 writes no key there, and what another server
+/// writes there is shown, but for the known keys and the URLs.
+const ALLOWED_FIELDS: [&str; 6] = [
+    "Code",
+    "Message",
+    "RequestId",
+    "HostId",
+    "Endpoint",
+    "Region",
+];
+
+/// What stands for an answer that is not an S3 error document.
+const ANSWER_NOT_SHOWN: &str = "<answer not shown: not an S3 error document>";
+
+/// How [`allowed_fields`] ends when it left elements out, after their number.
+const MORE_NOT_SHOWN: &str = " more not shown)";
+
+/// `text` cut where the answer of a server starts in it: what stands before
+/// it, the status included, and the answer, without icechunk's context
+/// after it. `None` when `text` holds no answer, or an empty one.
+///
+/// A server can repeat the request it refuses, with keys rustytree does not
+/// know (those of an instance profile) or in a form it cannot search for
+/// (hex), so the answer is not shown as it comes ([`allowed_fields`]).
+fn split_answer(text: &str) -> Option<(&str, &str)> {
+    let (at, lead, has_status) = ANSWER_LEADS
+        .iter()
+        .filter_map(|(lead, has_status)| Some((text.find(lead)?, lead, has_status)))
+        .min_by_key(|(at, ..)| *at)?;
+    let mut start = at + lead.len();
+    if *has_status {
+        // `403 Forbidden`, which holds no `: `. Without one the text is not
+        // `object_store`'s: all of it after the lead is taken for the answer.
+        start += text[start..]
+            .find(": ")
+            .map_or(0, |status| status + ": ".len());
+    }
+    let (head, answer) = text.split_at(start);
+    let answer = answer
+        .rfind(ICECHUNK_CONTEXT)
+        .map_or(answer, |context| &answer[..context]);
+    (!answer.trim().is_empty()).then_some((head, answer))
+}
+
+/// `answer`, an S3 error document, with only its [`ALLOWED_FIELDS`], their
+/// URLs redacted ([`redact_urls`]), and the number of the elements left out.
+/// `None` when it is not one: an optional XML declaration, then one `Error`
+/// element without attributes that holds only elements, each with text and
+/// no element of its own, and nothing after it but the count this function
+/// itself writes. Nothing is repaired or guessed: a document of another
+/// shape (HTML, JSON, nested, with CDATA or a comment, cut short) is not one.
+fn allowed_fields(answer: &str) -> Option<String> {
+    let mut rest = answer.trim();
+    let mut left_out = 0_usize;
+    // The output of an earlier pass: `</Error> (3 more not shown)`. A server
+    // can write the same after its document, and its number is then taken:
+    // it is a number, and tells nothing.
+    if let Some((document, count)) = rest
+        .strip_suffix(MORE_NOT_SHOWN)
+        .and_then(|counted| counted.rsplit_once(" ("))
+    {
+        left_out = count.parse().ok()?;
+        rest = document;
+    }
+    if let Some(declared) = rest.strip_prefix("<?xml") {
+        rest = declared.split_once("?>")?.1.trim_start();
+    }
+    let mut rest = rest.strip_prefix("<Error>")?.strip_suffix("</Error>")?;
+    let mut shown = String::from("<Error>");
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        let (name, after) = rest.strip_prefix('<')?.split_once('>')?;
+        let (name, value) = if let Some(name) = name.strip_suffix('/') {
+            // An element without content: `<Name/>`.
+            rest = after;
+            (name, "")
+        } else {
+            let (value, closing) = after.split_at(text_end(after)?);
+            rest = closing
+                .strip_prefix("</")?
+                .strip_prefix(name)?
+                .strip_prefix('>')?;
+            (name, value)
+        };
+        // A name and no more: no attribute, comment, CDATA or instruction.
+        let is_name = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+        if name.is_empty() || !name.bytes().all(is_name) {
+            return None;
+        }
+        if ALLOWED_FIELDS.contains(&name) {
+            let value = redact_urls(value);
+            shown.extend(["<", name, ">", &value, "</", name, ">"]);
+        } else {
+            left_out = left_out.saturating_add(1);
+        }
+    }
+    shown.push_str("</Error>");
+    if left_out > 0 {
+        shown.extend([" (", &left_out.to_string(), MORE_NOT_SHOWN]);
+    }
+    Some(shown)
+}
+
+/// Where the text of an element ends in `content`: at its first `<`, but
+/// for those of the `<redacted>` an earlier pass wrote into it.
+fn text_end(content: &str) -> Option<usize> {
+    let mut searched = 0;
+    loop {
+        let end = searched + content[searched..].find('<')?;
+        if !content[end..].starts_with(REDACTED) {
+            return Some(end);
+        }
+        searched = end + REDACTED.len();
+    }
+}
+
+/// `text` without the userinfo and the query string of each URL in it
+/// (#314): `https://user:pass@host/key?X-Amz-Signature=...` becomes
+/// `https://<redacted>@host/key?<redacted>`. Scheme, host, port and path
+/// stay. Borrowed when no URL has either.
+///
+/// Both can be credentials: the userinfo of an endpoint (`object_store`
+/// prints the URL of a failed request), the query string of a presigned or
+/// SAS URL (icechunk prints the location of a virtual chunk it cannot read,
+/// and rustytree the URL it was asked to open).
+///
+/// The text is not known to be a URL, so nothing is parsed, and the rules
+/// err on the side of redacting:
+/// - A URL is a run of characters without whitespace that holds `://`. A
+///   real one holds no whitespace, it is percent-encoded.
+/// - The query string is everything from the first `?` after a `://` to the
+///   end of the run, a fragment or another URL in it included, whatever it
+///   holds: a name with a `?` in it (`s3://bucket/a?b`) loses its tail too. A
+///   fragment with no `?` before it stays.
+/// - An authority starts after each `://` and ends at the next `/`, `?` or
+///   `#`. Its userinfo is what it holds up to its last `@`.
+/// - A password can hold a `/` or a `#` that was not encoded (an AWS secret
+///   key often holds a `/`): the URL does not parse, and is printed by the
+///   error that says so. So when the authority has a `:` and no `@`, and an
+///   `@` stands later in the run, before the query string, all of it up to
+///   the last such `@` is taken for the userinfo. This also takes the host
+///   and part of the path of `http://host:9000/a@b`; `s3://bucket/a@b`,
+///   without a `:`, is left alone.
+/// - An authority without an `@`, before or after it, whose port is not a
+///   number (`s3://KEY:SECRET`, what is left of such a URL when it is cut at
+///   the `/` of its password) is redacted whole.
+pub(crate) fn redact_urls(text: &str) -> Cow<'_, str> {
+    const AUTHORITY_START: &str = "://";
+    let mut redacted = String::new();
+    // `text[..copied]` is in `redacted`, with its URLs redacted.
+    let mut copied = 0;
+    let mut run_start = 0;
+    for piece in text.split_inclusive(char::is_whitespace) {
+        let run = piece.strip_suffix(char::is_whitespace).unwrap_or(piece);
+        if let Some(first) = run.find(AUTHORITY_START) {
+            let query = run[first..].find('?').map(|at| first + at);
+            let before_query = &run[..query.unwrap_or(run.len())];
+            // Where the last `@` before the query string is, looked for
+            // once, and only if an authority asks: with that, each scan goes
+            // over the run once, and the cost is linear in the text, however
+            // many `://` it holds.
+            let mut last_at = None;
+            for (at, _) in before_query.match_indices(AUTHORITY_START) {
+                let start = at + AUTHORITY_START.len();
+                if run_start + start < copied {
+                    continue; // inside a userinfo already redacted
+                }
+                let authority = before_query[start..]
+                    .split(['/', '#'])
+                    .next()
+                    .unwrap_or_default();
+                // What is redacted of `before_query[start..]`: up to where.
+                let secret_end = if let Some(userinfo_end) = authority.rfind('@') {
+                    Some(userinfo_end)
+                } else if let Some(port) = port_of(authority) {
+                    let later = *last_at.get_or_insert_with(|| before_query.rfind('@'));
+                    match later.filter(|later| *later > start) {
+                        Some(later) => Some(later - start),
+                        None if is_port(port) => None,
+                        None => Some(authority.len()),
+                    }
+                } else {
+                    None
+                };
+                if let Some(secret_end) = secret_end {
+                    redacted.push_str(&text[copied..run_start + start]);
+                    redacted.push_str(REDACTED);
+                    copied = run_start + start + secret_end;
+                }
+            }
+            if let Some(query) = query {
+                redacted.push_str(&text[copied..=run_start + query]);
+                redacted.push_str(REDACTED);
+                copied = run_start + run.len();
+            }
+        }
+        run_start += piece.len();
+    }
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    redacted.push_str(&text[copied..]);
+    Cow::Owned(redacted)
+}
+
+/// What follows the last `:` of `authority` (which holds no `@`), where a
+/// port stands: after the `]` of an IPv6 host, whose own `:` do not count.
+/// `None` without such a `:`.
+fn port_of(authority: &str) -> Option<&str> {
+    let after_host = match authority.strip_prefix('[') {
+        Some(ipv6) => ipv6.split_once(']')?.1,
+        None => authority,
+    };
+    after_host.rsplit_once(':').map(|(_, port)| port)
+}
+
+/// Whether `port` can be the port of a URL: up to five digits, or nothing
+/// (`http://host:/`).
+fn is_port(port: &str) -> bool {
+    port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 // Cross-FFI behaviour (the `From<RustytreeError> for PyErr` impl mapping each
@@ -729,5 +1019,522 @@ mod tests {
         let raw = undecodable(&[0x92, 0x81]);
         assert!(!raw.contains(['`', '"']), "{raw}");
         assert!(corrupt_pickle_state(&raw).ends_with(&format!("Original error: {raw}")));
+    }
+
+    #[test]
+    fn redact_urls_drops_userinfo_and_query_and_keeps_the_rest() {
+        for (text, want) in [
+            // The texts of #314, as the libraries print them.
+            (
+                "Error performing GET http://user:pass@127.0.0.1:9000/bucket/p/zarr.json in 1.4ms \
+                 - Server returned non-2xx status code: 403 Forbidden: <Error/>",
+                "Error performing GET http://<redacted>@127.0.0.1:9000/bucket/p/zarr.json in 1.4ms \
+                 - Server returned non-2xx status code: 403 Forbidden: <Error/>",
+            ),
+            (
+                "no virtual chunk container can handle the chunk location \
+                 (https://host/o.bin?X-Amz-Signature=deadbeef&X-Amz-Credential=AKIAFAKE), edit",
+                "no virtual chunk container can handle the chunk location \
+                 (https://host/o.bin?<redacted> edit",
+            ),
+            (
+                "unsupported URL scheme `https://` in https://u:p@h/s.zarr?sig=deadbeef; rustytree",
+                "unsupported URL scheme `https://` in https://<redacted>@h/s.zarr?<redacted> rustytree",
+            ),
+            // Each part alone, and at the end of the text.
+            ("s3://key:secret@bucket", "s3://<redacted>@bucket"),
+            ("s3://key:secret@bucket/a/b", "s3://<redacted>@bucket/a/b"),
+            (
+                "https://h/p?sv=2024&sig=dead%2Fbeef",
+                "https://h/p?<redacted>",
+            ),
+            ("https://h?sig=deadbeef", "https://h?<redacted>"),
+            // Redacted though it is no secret: the container of an `abfs` URL.
+            (
+                "abfs://container@account.dfs.core.windows.net/p",
+                "abfs://<redacted>@account.dfs.core.windows.net/p",
+            ),
+            // Several `?`, a `#` and a URL inside the query string.
+            (
+                "https://h/p?a=1?b=2#f?c=3 after",
+                "https://h/p?<redacted> after",
+            ),
+            (
+                "https://h/p?next=https://u:p@h2/q?sig=1 after",
+                "https://h/p?<redacted> after",
+            ),
+            (
+                "https://h/p#frag?sig=deadbeef",
+                "https://h/p#frag?<redacted>",
+            ),
+            // An IPv6 host, with and without a userinfo.
+            (
+                "http://user:pass@[::1]:9000/b/k",
+                "http://<redacted>@[::1]:9000/b/k",
+            ),
+            (
+                "http://[2001:db8::1]:9000/b/k?sig=1",
+                "http://[2001:db8::1]:9000/b/k?<redacted>",
+            ),
+            // Several `@` in the authority: the host is what follows the last.
+            ("http://a@b:c@host/p", "http://<redacted>@host/p"),
+            // Percent-encoding stays as it is, in the userinfo too.
+            (
+                "http://us%40er:pa%3Ass@h/a%20b?x=%3F",
+                "http://<redacted>@h/a%20b?<redacted>",
+            ),
+            // Several URLs, on several lines.
+            (
+                "first http://u:p@a/x?s=1\nsecond <Resource>http://b/y?s=2</Resource>\n\tthird s3://c/z",
+                "first http://<redacted>@a/x?<redacted>\nsecond <Resource>http://b/y?<redacted>\n\tthird s3://c/z",
+            ),
+            // A `?` before the URL is not its query string.
+            (
+                "x?u=https://user:pass@host/k?sig=abc after",
+                "x?u=https://<redacted>@host/k?<redacted> after",
+            ),
+            ("a?b://u:p@c", "a?b://<redacted>@c"),
+            // No scheme before `://`, and one after the other.
+            ("://u:p@h/p", "://<redacted>@h/p"),
+            ("a://b://u:p@h", "a://<redacted>@h"),
+            // Already redacted text does not change.
+            (
+                "http://<redacted>@h/p?<redacted>",
+                "http://<redacted>@h/p?<redacted>",
+            ),
+        ] {
+            assert_eq!(redact_urls(text), want, "{text}");
+            assert_eq!(redact_urls(want), want, "a second pass of {text}");
+        }
+    }
+
+    #[test]
+    fn redact_urls_leaves_text_without_userinfo_or_query_as_it_is() {
+        for text in [
+            "",
+            "://",
+            "upstream failure",
+            "not found: group /g not found in store s3://bucket/a/b: no object s3://bucket/a/b/zarr.json",
+            // An `@` in the path, or after the URL, is not a userinfo.
+            "s3://bucket/a@b/c",
+            "http://host/#frag@x",
+            "s3://bucket/key failed for user@example.com",
+            // Not URLs: a `@`, a `?` or a `//` alone.
+            "mail user@example.com about pass:word@host?",
+            "is it a?b=c or //user:pass@host/p?q",
+            "a?b://c",
+            "file:/abs/path?x and C:\\dir\\file?x",
+            // A fragment with no query string before it.
+            "see https://icechunk.io/en/stable/virtual/#containers, edit",
+            "Error performing GET http://127.0.0.1:9000/bucket/p/zarr.json in 1.4ms",
+        ] {
+            assert!(
+                matches!(redact_urls(text), Cow::Borrowed(same) if same == text),
+                "{text}"
+            );
+        }
+    }
+
+    /// A password with a `/` or a `#` in it that was not encoded: the URL
+    /// does not parse, and the error that says so prints it (#314). All of it
+    /// up to the last `@` before the query string goes, whatever the part
+    /// before the `/` looks like, a port included.
+    #[test]
+    fn redact_urls_takes_a_password_with_a_slash_for_a_userinfo() {
+        for (text, want) in [
+            (
+                "s3://AKIAFAKE:sec/ret+key@bucket/p/zarr.json",
+                "s3://<redacted>@bucket/p/zarr.json",
+            ),
+            (
+                "GET http://admin:123/pw@127.0.0.1:9/bucket/p in 1s",
+                "GET http://<redacted>@127.0.0.1:9/bucket/p in 1s",
+            ),
+            ("http://u:a/b#c/d@e@host/p", "http://<redacted>@host/p"),
+            ("http://u:p#q@h/p?x=1", "http://<redacted>@h/p?<redacted>"),
+            ("http://u:p/q?r@h/p", "http://<redacted>/q?<redacted>"),
+            ("http://[::1]:pw/x@h/p", "http://<redacted>@h/p"),
+            // A URL inside the userinfo is not looked at again.
+            ("a://u:p/http://x:y@z/q@h", "a://<redacted>@h"),
+            // The cost: a path with an `@` after a host with a port.
+            ("http://host:9000/bucket/a@b/c", "http://<redacted>@b/c"),
+            // What is left when the URL is cut at the `/`: no `@`, and a
+            // port that is not one.
+            (
+                "Unable parse source url. Url: s3://KEY:sec, Error: invalid port number",
+                "Unable parse source url. Url: s3://<redacted> Error: invalid port number",
+            ),
+            ("s3://KEY:SEC", "s3://<redacted>"),
+            ("s3://KEY:SEC/p", "s3://<redacted>/p"),
+            ("http://h:123456/p", "http://<redacted>/p"),
+            ("http://[::1]:x/p", "http://<redacted>/p"),
+        ] {
+            assert_eq!(redact_urls(text), want, "{text}");
+            assert_eq!(redact_urls(want), want, "a second pass of {text}");
+        }
+        // A port, an empty one, an IPv6 host, and no `:` at all: left alone.
+        for text in [
+            "http://host:9000/bucket/a/c",
+            "in store s3://bucket: no object s3://bucket/zarr.json",
+            "http://host:/p",
+            "http://[2001:db8::1]/p",
+            "http://[2001:db8::1]:65535/p",
+            "http://[::bad",
+            "s3://bucket/a@b/c",
+            "s3://bucket/a:b@c",
+        ] {
+            assert!(matches!(redact_urls(text), Cow::Borrowed(_)), "{text}");
+        }
+    }
+
+    #[test]
+    fn redact_secrets_replaces_every_occurrence_and_skips_empty_strings() {
+        assert_eq!(
+            redact_secrets(
+                "key AKIA1 and AKIA1, token T0K",
+                &["AKIA1".to_string(), String::new(), "T0K".to_string()]
+            ),
+            "key <redacted> and <redacted>, token <redacted>"
+        );
+        assert_eq!(
+            redact_secrets("nothing here", &["AKIA1".to_string()]),
+            "nothing here"
+        );
+    }
+
+    /// One secret inside another, in any order of the list: nothing of the
+    /// long one is left.
+    #[test]
+    fn redact_secrets_replaces_the_longest_first() {
+        let text = "id minio secret minio123 token xminio123x";
+        for secrets in [
+            ["minio", "minio123", "xminio123x"],
+            ["xminio123x", "minio123", "minio"],
+            ["minio123", "xminio123x", "minio"],
+        ] {
+            let secrets = secrets.map(str::to_string);
+            assert_eq!(
+                redact_secrets(text, &secrets),
+                "id <redacted> secret <redacted> token <redacted>"
+            );
+        }
+    }
+
+    /// A userinfo and a query string hold any character but whitespace:
+    /// nothing of either is left, whatever it is.
+    #[test]
+    fn redact_urls_leaves_nothing_of_a_hostile_secret() {
+        const MARK: &str = "Zq9XkP2m";
+        let long = MARK.repeat(100_000);
+        for filler in [
+            "",
+            ":",
+            "@",
+            "@@",
+            "?",
+            "#",
+            "&",
+            "=",
+            "%40",
+            "://",
+            "`",
+            "\"",
+            "'",
+            "<",
+            ">",
+            ")",
+            ",",
+            ";",
+            "\\",
+            "\u{e9}",
+            "\u{65e5}",
+            "\0",
+            "<redacted>",
+            "?<redacted>",
+            &long,
+        ] {
+            let secret = format!("{MARK}{filler}{MARK}");
+            let text = format!("GET https://host/path?sig={secret} failed");
+            let query = redact_urls(&text);
+            assert_eq!(
+                query, "GET https://host/path?<redacted> failed",
+                "{filler:?}"
+            );
+            // A `/`, `?` or `#` ends the authority, so a userinfo holds none.
+            if !filler.contains(['/', '?', '#']) {
+                let text = format!("GET https://{secret}@host/path failed");
+                let userinfo = redact_urls(&text);
+                assert_eq!(
+                    userinfo, "GET https://<redacted>@host/path failed",
+                    "{filler:?}"
+                );
+            }
+        }
+    }
+
+    /// The limits the function documents, pinned: a URL ends at whitespace,
+    /// and a userinfo that holds no `:` at the first `/` or `#`.
+    #[test]
+    fn redact_urls_takes_a_url_to_end_at_whitespace() {
+        assert_eq!(
+            redact_urls("https://h/p?sig=a b"),
+            "https://h/p?<redacted> b"
+        );
+        // What follows the space is not part of the URL: it is shown.
+        assert_eq!(redact_urls("https://u:p q@h/p"), "https://<redacted> q@h/p");
+        // A userinfo without a `:` ends at the first `/` or `#`.
+        assert_eq!(redact_urls("https://tok/en@h/p"), "https://tok/en@h/p");
+        // Every whitespace character ends it, not only the ASCII space.
+        for space in ['\t', '\n', '\r', '\u{a0}', '\u{2028}', '\u{3000}'] {
+            let text = format!("https://h/p?sig=dead{space}https://u:p@h2/q?sig=beef{space}end");
+            let want = format!(
+                "https://h/p?<redacted>{space}https://<redacted>@h2/q?<redacted>{space}end"
+            );
+            assert_eq!(redact_urls(&text), want, "{space:?}");
+        }
+    }
+
+    /// One pass over the text: a long one with many separators and no
+    /// whitespace is not rescanned for each.
+    #[test]
+    fn redact_urls_is_linear_in_a_long_text() {
+        let text = "://a@b?c".repeat(1_000_000);
+        let started = std::time::Instant::now();
+        assert_eq!(redact_urls(&text), "://<redacted>@b?<redacted>");
+        // Many authorities and no query string: with a userinfo, with a
+        // port, and with a password cut at its `/`.
+        assert_eq!(
+            redact_urls(&"://a@b".repeat(200_000)),
+            "://<redacted>@b".repeat(200_000)
+        );
+        let ports = "://a:1/".repeat(200_000);
+        assert!(matches!(redact_urls(&ports), Cow::Borrowed(_)));
+        let cut = format!("{}@h", "://a:b/".repeat(200_000));
+        assert_eq!(redact_urls(&cut), "://<redacted>@h");
+        let many = "http://u:p@h/k?s=1 ".repeat(200_000);
+        assert_eq!(
+            redact_urls(&many),
+            "http://<redacted>@h/k?<redacted> ".repeat(200_000)
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    const ANSWER_LEAD: &str = "Generic S3 error: Error performing GET http://h/b/k in 1ms - \
+                        Server returned non-2xx status code: 403 Forbidden: ";
+
+    #[test]
+    fn redact_message_keeps_the_six_fields_of_an_answer_and_counts_the_rest() {
+        let answer = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error>\
+             <Code>SignatureDoesNotMatch</Code><Message>The request signature we calculated \
+             does not match.</Message><AWSAccessKeyId>AKIAFAKE</AWSAccessKeyId>\
+             <StringToSign>AWS4-HMAC-SHA256\n20261227T000000Z</StringToSign>\
+             <SignatureProvided>deadbeef</SignatureProvided>\
+             <StringToSignBytes>41 57 53</StringToSignBytes>\
+             <CanonicalRequest>GET\n/b/k\n\nx-amz-security-token:Zq9XkP2m\n</CanonicalRequest>\
+             <CanonicalRequestBytes>5a 71 39</CanonicalRequestBytes><Token-0>Zq9XkP2m</Token-0>\
+             <Unknown/><RequestId>0123ABC</RequestId><HostId>aG9zdA==</HostId>\
+             <Endpoint>b.s3.eu-west-1.amazonaws.com</Endpoint><Region>eu-west-1</Region>\
+             </Error>\n";
+        assert_eq!(
+            redact_message(&format!("{ANSWER_LEAD}{answer}")),
+            format!(
+                "{ANSWER_LEAD}<Error><Code>SignatureDoesNotMatch</Code><Message>The request signature \
+                 we calculated does not match.</Message><RequestId>0123ABC</RequestId>\
+                 <HostId>aG9zdA==</HostId><Endpoint>b.s3.eu-west-1.amazonaws.com</Endpoint>\
+                 <Region>eu-west-1</Region></Error> (8 more not shown)"
+            )
+        );
+        // Nothing left out, an element without content, the other lead.
+        assert_eq!(
+            redact_message(
+                "Server returned error response: <Error><Code>SlowDown</Code><Message/></Error>"
+            ),
+            "Server returned error response: <Error><Code>SlowDown</Code><Message></Message></Error>"
+        );
+    }
+
+    /// Whatever is not, to the letter, a flat `Error` document is not shown
+    /// at all: nothing is repaired or searched.
+    #[test]
+    fn redact_message_drops_an_answer_of_any_other_shape() {
+        for answer in [
+            // Not XML.
+            "Zq9XkP2m",
+            "<html><body><h1>403</h1>key Zq9XkP2m</body></html>",
+            "{\"error\": \"denied\", \"key\": \"Zq9XkP2m\"}",
+            "Access denied for Zq9XkP2m\n<Error><Code>AccessDenied</Code></Error>",
+            // Cut short, or with something after it.
+            "<Error><Code>AccessDenied</Code><Message>Zq9XkP2m",
+            "<Error><Code>AccessDenied</Code><Message>Zq9XkP2m</Message>",
+            "<Error><Code>AccessDenied</Code></Error>Zq9XkP2m",
+            "<Error><Code>AccessDenied</Code>Zq9XkP2m</Error>",
+            "<?xml version=\"1.0\"<Error><Code>Zq9XkP2m</Code></Error>",
+            // Another root, attributes, a known name in another case.
+            "<ErrorResponse><Error><Code>Zq9XkP2m</Code></Error></ErrorResponse>",
+            "<Error xmlns=\"Zq9XkP2m\"><Code>AccessDenied</Code></Error>",
+            "<Error><Code a=\"Zq9XkP2m\">AccessDenied</Code></Error>",
+            "<error><Code>Zq9XkP2m</Code></error>",
+            // Nested, CDATA, a comment, an instruction, a wrong closing tag.
+            "<Error><Message><b>Zq9XkP2m</b></Message></Error>",
+            "<Error><Other><Message>Zq9XkP2m</Message></Other></Error>",
+            "<Error><Message><![CDATA[Zq9XkP2m]]></Message></Error>",
+            "<Error><!-- Zq9XkP2m --><Code>AccessDenied</Code></Error>",
+            "<Error><?pi Zq9XkP2m?><Code>AccessDenied</Code></Error>",
+            "<Error><Message>Zq9XkP2m</Code></Error>",
+            "<Error><Message>Zq9XkP2m</Message ></Error>",
+            "<Error><>Zq9XkP2m</></Error>",
+            "<Error><Code>AccessDenied</Code></Error></Error>",
+        ] {
+            assert_eq!(
+                redact_message(&format!("{ANSWER_LEAD}{answer}")),
+                format!("{ANSWER_LEAD}{ANSWER_NOT_SHOWN}"),
+                "{answer}"
+            );
+        }
+        // In a document of the right shape, a value shows only in a known
+        // field: not in another element, a name, or a name in another case.
+        for answer in [
+            "<Error><Code>AccessDenied</Code><Zq9XkP2m>x</Zq9XkP2m></Error>",
+            "<Error><Code>AccessDenied</Code><message>Zq9XkP2m</message></Error>",
+            "<Error><Code>AccessDenied</Code><Message2>Zq9XkP2m</Message2></Error>",
+            "<Error><Code>AccessDenied</Code><Zq9XkP2m/></Error>",
+        ] {
+            assert_eq!(
+                redact_message(&format!("{ANSWER_LEAD}{answer}")),
+                format!("{ANSWER_LEAD}<Error><Code>AccessDenied</Code></Error> (1 more not shown)"),
+                "{answer}"
+            );
+        }
+        // The first lead decides: a second one is part of the answer.
+        let twice = format!("{ANSWER_LEAD}<Error><Message>{ANSWER_LEAD}shown</Message></Error>");
+        assert_eq!(redact_message(&twice), twice);
+        let nested = format!("{ANSWER_LEAD}x Server returned error response: Zq9XkP2m");
+        assert_eq!(
+            redact_message(&nested),
+            format!("{ANSWER_LEAD}{ANSWER_NOT_SHOWN}")
+        );
+        // A lead without the status that follows it in `object_store`'s text.
+        assert_eq!(
+            redact_message("Server returned non-2xx status code: Zq9XkP2m"),
+            format!("Server returned non-2xx status code: {ANSWER_NOT_SHOWN}")
+        );
+    }
+
+    #[test]
+    fn redact_message_leaves_a_text_without_an_answer_as_it_is() {
+        for text in [
+            "",
+            "upstream failure",
+            "<Error><Code>AccessDenied</Code><Secret>x</Secret></Error>",
+            "Generic S3 error: Error performing GET http://h/b/k in 1ms - HTTP error: timeout",
+            "Server returned non-2xx status code: 304 Not Modified: ",
+            "Server returned non-2xx status code: 500 Internal Server Error: \n",
+            "Server returned error response: ",
+        ] {
+            assert_eq!(redact_message(text), text);
+        }
+    }
+
+    /// The two steps of a message: the answer is cut down first, then the
+    /// URLs of what is left are redacted, those in a `Message` too.
+    #[test]
+    fn redact_message_cuts_the_answer_then_redacts_the_urls() {
+        let text = "Error performing GET http://user:pass@h/b/k in 1ms - Server returned non-2xx \
+                    status code: 403 Forbidden: <Error><Message>no access to \
+                    https://h/b/k?X-Amz-Signature=deadbeef</Message><Resource>https://u:p@h/k\
+                    </Resource></Error>";
+        assert_eq!(
+            redact_message(text),
+            "Error performing GET http://<redacted>@h/b/k in 1ms - Server returned non-2xx \
+             status code: 403 Forbidden: <Error><Message>no access to https://h/b/k?<redacted>\
+             </Message></Error> (1 more not shown)"
+        );
+    }
+
+    /// The store runs it, and the error runs it again where it becomes a
+    /// Python exception: the second pass must find the first one's output
+    /// in order, the count of what was left out included.
+    #[test]
+    fn redact_message_changes_nothing_on_a_second_pass() {
+        for answer in [
+            "<Error><Code>AccessDenied</Code></Error>",
+            "<Error><Code>AccessDenied</Code><Secret>x</Secret><Other/></Error>",
+            "<Error><Message>see https://u:p@h/k?sig=1 now</Message><Token-0>x</Token-0></Error>",
+            "<html>403</html>",
+            "<Error><Code>AccessDenied</Code></Error> (x more not shown)",
+        ] {
+            let once = redact_message(&format!("{ANSWER_LEAD}{answer}"));
+            assert_eq!(redact_message(&once), once, "{answer}");
+        }
+        // After the store took its keys out of the fields, too.
+        let keyless = format!(
+            "{ANSWER_LEAD}<Error><Code><redacted></Code><Message><redacted>, <redacted> \
+             and <redacted></Message></Error>"
+        );
+        assert_eq!(redact_message(&keyless), keyless);
+        // `<redacted>` is the only `<` a text may hold.
+        assert_eq!(
+            redact_message(&format!(
+                "{ANSWER_LEAD}<Error><Message><redacted <b>Zq9XkP2m</b></Message></Error>"
+            )),
+            format!("{ANSWER_LEAD}{ANSWER_NOT_SHOWN}")
+        );
+        // A count is carried, and only a number is one.
+        assert_eq!(
+            redact_message(&format!(
+                "{ANSWER_LEAD}<Error><Code>A</Code><B>x</B></Error> (2 more not shown)"
+            )),
+            format!("{ANSWER_LEAD}<Error><Code>A</Code></Error> (3 more not shown)")
+        );
+        // The largest count a server can write does not overflow.
+        assert_eq!(
+            redact_message(&format!(
+                "{ANSWER_LEAD}<Error><Code>A</Code><B>x</B></Error> ({} more not shown)",
+                usize::MAX
+            )),
+            format!(
+                "{ANSWER_LEAD}<Error><Code>A</Code></Error> ({} more not shown)",
+                usize::MAX
+            )
+        );
+        assert_eq!(
+            redact_message(&format!(
+                "{ANSWER_LEAD}<Error><Code>A</Code></Error> (Zq9XkP2m more not shown)"
+            )),
+            format!("{ANSWER_LEAD}{ANSWER_NOT_SHOWN}")
+        );
+    }
+
+    /// A session on a store icechunk reads with `object_store`: icechunk's
+    /// context follows the answer, and goes with it.
+    #[test]
+    fn redact_message_reads_an_answer_that_icechunk_context_follows() {
+        let context =
+            "\n\ncontext:\n   0: icechunk::storage::get_object\n           with key=\"k\"\n";
+        assert_eq!(
+            redact_message(&format!(
+                "object store error {ANSWER_LEAD}<Error><Code>AccessDenied</Code>\
+                 <Details>Zq9XkP2m</Details></Error>{context}"
+            )),
+            format!(
+                "object store error {ANSWER_LEAD}<Error><Code>AccessDenied</Code></Error> \
+                 (1 more not shown)"
+            )
+        );
+        // Context inside the answer cuts it short: it is not shown.
+        assert_eq!(
+            redact_message(&format!(
+                "{ANSWER_LEAD}<Error><Code>AccessDenied</Code>{context}<Message>Zq9XkP2m</Message>\
+                 </Error>"
+            )),
+            format!("{ANSWER_LEAD}{ANSWER_NOT_SHOWN}")
+        );
+        // Without an answer, icechunk's context stays as it was.
+        let plain = format!("object store error service error{context}");
+        assert_eq!(redact_message(&plain), plain);
     }
 }

@@ -372,6 +372,49 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   glob keyword is `group_filter=`, the `storage_options` keys and the URL
   schemes of plain stores are listed, and the demo notebook command,
   the module map and the KLOT `chunks` warning are corrected or added.
+- No error of an open, of a read or of a pickled array reopened elsewhere
+  shows the userinfo or the query string of a URL, and no error of a plain
+  `s3://` store shows the keys it signs with ([#316], #314). Before, on a
+  plain `s3://` store:
+  - an `endpoint` written as `https://user:pass@host` was printed whole with
+    every request that failed (`Error performing GET
+    http://user:pass@host/bucket/zarr.json ...`);
+  - a server that repeats the request in its refusal had its answer printed
+    as it came: S3 names the access key id of a request whose signature does
+    not match, and its canonical request, which holds the session token.
+
+  And on any store: icechunk printed the location of a virtual chunk that no
+  container can read, a presigned URL included, and rustytree the URL it was
+  asked to open (`unsupported URL scheme ... in https://...?X-Amz-Signature=
+  ...`). Now a URL in a message keeps its scheme, host, port and path, and
+  shows `<redacted>@` for a userinfo and `?<redacted>` for a query string; a
+  name with a `?` in it loses its tail too (`s3://bucket/a?<redacted>`). The
+  keys of a plain `s3://` store, from `storage_options` or from the
+  environment (a customer encryption key, `AWS_SSE_CUSTOMER_KEY_BASE64`,
+  included), are `<redacted>` wherever its errors repeat them. A password
+  with a `/` in it that was written into a URL without encoding
+  (`s3://KEY:sec/ret@bucket`) is redacted too, with what follows it up to the
+  `@`; the exception of a session's credentials callback, which icechunk
+  logs, has its URLs redacted.
+
+  Of the answer of a server, which `object_store` puts whole into its error,
+  only six fields of an S3 error document are shown: `Code`, `Message`,
+  `RequestId`, `HostId`, `Endpoint` and `Region`, with the number of the
+  others (`... <RequestId>...</RequestId></Error> (5 more not shown)`). The
+  elements that repeat the request are left out (`AWSAccessKeyId`, `Token-0`,
+  `StringToSign`, `CanonicalRequest`, their `...Bytes` forms in hex, and any
+  unknown one), and an answer of any other shape (HTML, JSON, text, XML cut
+  short) is replaced by `<answer not shown: not an S3 error document>`. This
+  holds for an anonymous store and for keys the store fetches while it runs.
+  `Message` is free text: the account id and role ARN of an `AccessDenied`
+  message stay, known keys and URLs in it are redacted, and a key rustytree
+  does not know that a server writes there is shown. Exception types are
+  unchanged, and so are the requests. Not covered: a query string written
+  after an `s3://` URL, which is part of the key and is printed with it by a
+  request that is refused. An icechunk repository on S3 printed neither the
+  URL of a request nor the answer of the server: the AWS SDK it reads with
+  prints neither. See
+  "What an error message leaves out" in `docs/usage/errors.md`.
 
 ## [0.8.0] - 2026-12-23
 
@@ -3643,4 +3686,5 @@ below.
 [#312]: https://github.com/AtmoScale/rustytree/pull/312
 [#315]: https://github.com/AtmoScale/rustytree/pull/315
 [#313]: https://github.com/AtmoScale/rustytree/pull/313
+[#316]: https://github.com/AtmoScale/rustytree/pull/316
 [#317]: https://github.com/AtmoScale/rustytree/pull/317

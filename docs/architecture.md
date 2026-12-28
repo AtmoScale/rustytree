@@ -68,7 +68,7 @@ find out what it holds.
 | Local path to an icechunk repo (auto-detected) | `icechunk::storage::new_local_filesystem_storage` → `open_session` (below) → `AsyncIcechunkStore` |
 | `s3://` URL with `branch=`, `tag=` or `snapshot_id=` | `icechunk::storage::new_s3_storage` → `open_session` (below) → `AsyncIcechunkStore`: one client, one read of the `repo` object, and one asset manager shared by the walk and the manifest preload, so one snapshot download. Handles carry `Session::as_bytes` of that session, except with static keys (`Pickling::StaticKeys`): those handles carry no `ReopenSpec` and refuse to pickle |
 | Local path to a plain Zarr v3 store | `RangedReads` over `LocalFileSystem` wrapped in `LiteralNames` (`zarrs_object_store::AsyncObjectStore` for every read but one of a whole value or of a single byte range) |
-| `s3://` URL to a plain Zarr v3 store | `RangedReads` over `AmazonS3` wrapped in `LiteralKeys` and, under a prefix, `object_store::prefix::PrefixStore` (as above) |
+| `s3://` URL to a plain Zarr v3 store | `RangedReads` over `AmazonS3` wrapped in `LiteralKeys` and, under a prefix, `object_store::prefix::PrefixStore` (as above); when the store has keys, inside `redacted_store::Redacting`, which takes them out of its errors |
 
 `open_session` (`src/icechunk_store.rs`) returns the session that icechunk's
 own `Repository::open` and `readonly_session` return, and starts the same
@@ -364,6 +364,7 @@ rustytree/
 │   ├── logging.rs            # Opt-in stderr logging of icechunk requests (RUSTYTREE_LOG)
 │   ├── store.rs              # filename_or_obj → AsyncReadableListableStorage
 │   ├── icechunk_store.rs     # icechunk dispatch: unwrap Python Session, open a repository
+│   ├── redacted_store.rs     # A plain s3:// store whose errors do not hold its keys
 │   ├── url.rs                # Parse `s3://` / path inputs
 │   ├── walk.rs               # Async hierarchy walk + glob prune
 │   ├── node_location.rs      # Reading nodes whose names start with `__`

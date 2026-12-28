@@ -112,7 +112,12 @@ fn call_pickled<'py>(py: Python<'py>, pickled: &[u8]) -> PyResult<Bound<'py, PyA
 /// Build the actionable error string for a failed refresh. We can't run the
 /// pickled callable in this process (missing imports, no network, etc.), so tell
 /// the user how to sidestep it.
+///
+/// icechunk logs this text (`RUSTYTREE_LOG`), and the callback's exception
+/// can name the URL it asked for credentials at, signed or with a userinfo:
+/// the text goes through [`crate::error::redact_message`] (#314).
 fn refresh_error(provider: &str, err: &PyErr) -> String {
+    let err = crate::error::redact_message(&err.to_string());
     format!(
         "rustytree could not run the Python credential callback embedded in this \
          icechunk session to refresh {provider} credentials ({err}). This session \

@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import threading
+import traceback
 import urllib.parse
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -58,6 +59,23 @@ def ktwx_repo_available() -> bool:
 
 #: Reason string shared by the KTWX `skipif` marks.
 KTWX_SKIP_REASON = f"no icechunk repo at {KTWX_PATH} (set RUSTYTREE_SKIP_KTWX=1 to skip explicitly)"
+
+
+def all_text_of(error: BaseException) -> str:
+    """Every text a log, a traceback or a pickle of `error` can hold, without
+    the source lines of the tests: `str`, `repr` and `args` of the error and
+    of each one it chains to, before and after a pickle round trip, the
+    formatted traceback, and the pickle itself."""
+    texts = traceback.format_exception(error, limit=0)
+    pickled = pickle.dumps(error)
+    texts.append(pickled.decode("latin-1"))
+    link: BaseException | None
+    for start in (error, pickle.loads(pickled)):
+        link = start
+        while link is not None:
+            texts += [str(link), repr(link), repr(link.args)]
+            link = link.__cause__ or link.__context__
+    return "\n".join(texts)
 
 
 def same_value(a: Any, b: Any) -> bool:
@@ -427,6 +445,9 @@ class S3Stub(ThreadingHTTPServer):
         self.errors: list[str] = []
         self.refused: dict[str, int] = {}
         self.echo_credentials = False
+        #: What a refused request is answered with, in place of the
+        #: `Refused` error document.
+        self.refusal_body: bytes | None = None
         #: The access key id that signed each object request, with its key
         #: (`None` for an unsigned request).
         self.signers: list[tuple[str, str | None]] = []
@@ -493,6 +514,8 @@ class _S3Handler(BaseHTTPRequestHandler):
             return
         signed = _CREDENTIAL.search(self.headers.get("Authorization") or "")
         self.server.signers.append((key, signed.group(1) if signed else None))
+        if key in self.server.refused and self.server.refusal_body is not None:
+            return self._reply(self.server.refused[key], self.server.refusal_body, body)
         if key in self.server.refused:
             error = "<Code>Refused</Code>"
             if self.server.echo_credentials:
@@ -608,7 +631,7 @@ ICECHUNK_URL_HINT = (
 )
 
 
-def s3_endpoint(server: S3Stub) -> str:
+def s3_endpoint(server: ThreadingHTTPServer) -> str:
     """The URL `server` listens at."""
     host, port = server.server_address[:2]
     return f"http://{host}:{port}"

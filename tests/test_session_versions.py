@@ -13,7 +13,6 @@ import importlib.metadata
 import pickle
 import shutil
 import tomllib
-import traceback
 import warnings
 from collections.abc import Callable
 from pathlib import Path
@@ -23,6 +22,7 @@ import icechunk
 import numpy as np
 import pytest
 import xarray as xr
+from conftest import all_text_of as _all_text_of
 from conftest import handle_of
 
 import rustytree
@@ -122,21 +122,6 @@ def _reopen(session_bytes: bytes) -> None:
 
 def _open(session_bytes: bytes) -> None:
     xr.open_datatree(session_bytes, engine="rustytree")
-
-
-def _all_text_of(error: BaseException) -> str:
-    """Every text a log, a traceback or a pickle of `error` can hold, without
-    the source lines of this file."""
-    texts = traceback.format_exception(error, limit=0)
-    pickled = pickle.dumps(error)
-    texts.append(pickled.decode("latin-1"))
-    link: BaseException | None
-    for start in (error, pickle.loads(pickled)):
-        link = start
-        while link is not None:
-            texts += [str(link), repr(link), repr(link.args)]
-            link = link.__cause__ or link.__context__
-    return "\n".join(texts)
 
 
 def _virtual_session_bytes(tmp_path: Path, credentials: Any) -> bytes:

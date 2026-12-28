@@ -64,7 +64,7 @@ use tokio::sync::{RwLock, Semaphore};
 use zarrs_icechunk::AsyncIcechunkStore;
 use zarrs_storage::AsyncReadableListableStorage;
 
-use crate::error::{Result, RustytreeError};
+use crate::error::{Result, RustytreeError, redact_secrets};
 
 /// A pre-opened icechunk session paired with the zarrs-compatible store
 /// that wraps it. The session is what powers the snapshot fast-path
@@ -216,17 +216,6 @@ fn open_error(
             redact_secrets(&kind.to_string(), secrets)
         )),
     }
-}
-
-/// `text` with every occurrence of each non-empty string of `secrets`
-/// replaced by `<redacted>`.
-fn redact_secrets(text: &str, secrets: &[String]) -> String {
-    secrets
-        .iter()
-        .filter(|secret| !secret.is_empty())
-        .fold(text.to_string(), |text, secret| {
-            text.replace(secret, "<redacted>")
-        })
 }
 
 /// A version-2 repository as one version of its `repo` object describes it,
@@ -1471,21 +1460,6 @@ mod tests {
         );
         let missing = hint_at_region(RustytreeError::NotFound("x".to_string()), true);
         assert!(matches!(missing, RustytreeError::NotFound(m) if m == "x"));
-    }
-
-    #[test]
-    fn redact_secrets_replaces_every_occurrence_and_skips_empty_strings() {
-        assert_eq!(
-            redact_secrets(
-                "key AKIA1 and AKIA1, token T0K",
-                &["AKIA1".to_string(), String::new(), "T0K".to_string()]
-            ),
-            "key <redacted> and <redacted>, token <redacted>"
-        );
-        assert_eq!(
-            redact_secrets("nothing here", &["AKIA1".to_string()]),
-            "nothing here"
-        );
     }
 
     /// The serialized session of an anonymous or environment open holds the
