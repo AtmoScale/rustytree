@@ -452,7 +452,9 @@ fn split_answer(text: &str) -> Option<(&str, &str)> {
 fn allowed_fields(answer: &str) -> Option<String> {
     let mut rest = answer.trim();
     let mut left_out = 0_usize;
-    // The output of an earlier pass: `</Error> (3 more not shown)`.
+    // The output of an earlier pass: `</Error> (3 more not shown)`. A server
+    // can write the same after its document, and its number is then taken:
+    // it is a number, and tells nothing.
     if let Some((document, count)) = rest
         .strip_suffix(MORE_NOT_SHOWN)
         .and_then(|counted| counted.rsplit_once(" ("))
@@ -492,7 +494,7 @@ fn allowed_fields(answer: &str) -> Option<String> {
             let value = redact_urls(value);
             shown.extend(["<", name, ">", &value, "</", name, ">"]);
         } else {
-            left_out += 1;
+            left_out = left_out.saturating_add(1);
         }
     }
     shown.push_str("</Error>");
@@ -1487,6 +1489,17 @@ mod tests {
                 "{ANSWER_LEAD}<Error><Code>A</Code><B>x</B></Error> (2 more not shown)"
             )),
             format!("{ANSWER_LEAD}<Error><Code>A</Code></Error> (3 more not shown)")
+        );
+        // The largest count a server can write does not overflow.
+        assert_eq!(
+            redact_message(&format!(
+                "{ANSWER_LEAD}<Error><Code>A</Code><B>x</B></Error> ({} more not shown)",
+                usize::MAX
+            )),
+            format!(
+                "{ANSWER_LEAD}<Error><Code>A</Code></Error> ({} more not shown)",
+                usize::MAX
+            )
         );
         assert_eq!(
             redact_message(&format!(

@@ -374,6 +374,20 @@ def test_an_answer_that_is_not_an_s3_error_document_is_not_shown(
     assert message.endswith("403 Forbidden: <answer not shown: not an S3 error document>")
 
 
+def test_an_answer_to_a_chunk_read_of_an_anonymous_store_is_not_shown(
+    s3: S3Stub, store: list[str], failure: Failure
+) -> None:
+    """The error of a read does not pass where the error of an open becomes
+    a Python exception, and an anonymous store has no keys to wrap it for:
+    the read cuts the answer down itself."""
+    tree = _open(_anonymous(s3_endpoint(s3)))
+    s3.refused.update(dict.fromkeys(store, 403))
+    s3.refusal_body = f"<html><body>denied: {UNKNOWN_KEY}</body></html>".encode()
+    message = failure(lambda: tree["t"].values)
+    assert message.startswith("zarrs read failed: ")
+    assert message.endswith("403 Forbidden: <answer not shown: not an S3 error document>")
+
+
 @pytest.mark.parametrize("options_of", [_anonymous, _static])
 def test_only_the_allowed_fields_of_an_s3_error_document_are_shown(
     scripted: Scripted, options_of: Callable[[str], dict[str, object]], failure: Failure
@@ -812,7 +826,8 @@ import icechunk
 def credentials():
     if os.environ.get("CALLBACK_FAILS"):
         raise RuntimeError(
-            "401 Client Error for url: https://{USERINFO}@sts.example/token{SIGNED}"
+            "401 Client Error for url: https://{USERINFO}@sts.example/token{SIGNED} - Server "
+            "returned non-2xx status code: 403 Forbidden: <html>{UNKNOWN_KEY}</html>"
         )
     return icechunk.S3StaticCredentials("id", "key")
 """
@@ -862,6 +877,8 @@ def test_the_error_of_a_credentials_callback_is_logged_without_its_url(
     assert "failed " in result.stdout, result.stdout
     assert "Cannot load credentials" in result.stderr, result.stderr[-2000:]
     assert "https://<redacted>@sts.example/token?<redacted>" in result.stderr
+    # An answer of a server in the exception's text is cut down, as in an error.
+    assert "403 Forbidden: <answer not shown: not an S3 error document>)" in result.stderr
     _assert_no_marker(result.stdout + result.stderr)
 
 

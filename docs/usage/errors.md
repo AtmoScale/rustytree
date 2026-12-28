@@ -208,7 +208,7 @@ So an endpoint written as `https://user:pass@host` and a presigned or SAS URL ar
 
 ### The answer of a server: six fields
 
-**Condition:** A request of a plain `s3://` store that the server answers with an error. `object_store` puts the whole answer at the end of its error, and a server can repeat the request there: S3 names the access key id of a request whose signature does not match, its canonical request (which holds the session token) and the same once more as the hex of its bytes; an `ExpiredToken` answer holds the token.
+**Condition:** A request that `object_store` sends and the server answers with an error: every request of a plain `s3://` store, and those of an icechunk session on storage that icechunk reads with `object_store` (GCS, Azure, HTTP; not S3, which icechunk reads with the AWS SDK). `object_store` puts the whole answer at the end of its error, and a server can repeat the request there: S3 names the access key id of a request whose signature does not match, its canonical request (which holds the session token) and the same once more as the hex of its bytes; an `ExpiredToken` answer holds the token.
 
 **Message:** The HTTP status stays. Of an S3 error document, only the elements `Code`, `Message`, `RequestId`, `HostId`, `Endpoint` and `Region` are shown, with the number of the others:
 
@@ -218,7 +218,7 @@ So an endpoint written as `https://user:pass@host` and a presigned or SAS URL ar
 
 Every other element is left out, known (`AWSAccessKeyId`, `Token-0`, `StringToSign`, `CanonicalRequest`, `SignatureProvided`, the `...Bytes` forms) or not. An answer that is not, to the letter, such a document (HTML of a proxy, JSON, plain text, XML that is cut short, nested or has another root, as the `ErrorResponse` of STS) is replaced by `<answer not shown: not an S3 error document>`. This needs no key, so it holds for an anonymous store and for keys the store fetches while it runs (an instance profile, a web identity token).
 
-What is lost for debugging: the string to sign and the canonical request of a signature that does not match, the `Resource`, `Key` and `BucketName` elements (the request URL in the same message names them), and the text of an answer that is not XML.
+What is lost for debugging: the string to sign and the canonical request of a signature that does not match, the `Resource`, `Key` and `BucketName` elements (the request URL in the same message names them), the text of an answer that is not XML, and, for an icechunk session, the `context:` lines icechunk writes after such an answer.
 
 `Message` is free text and is shown: an `AccessDenied` message of AWS names the account id and the role or user ARN, which stay visible. The two rules around this one still apply to the six fields: the known keys and the URLs in them are redacted. A server that is not S3 and writes a key that rustytree does not know into its `Message` has it shown.
 

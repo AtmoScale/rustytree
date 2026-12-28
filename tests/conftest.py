@@ -445,6 +445,9 @@ class S3Stub(ThreadingHTTPServer):
         self.errors: list[str] = []
         self.refused: dict[str, int] = {}
         self.echo_credentials = False
+        #: What a refused request is answered with, in place of the
+        #: `Refused` error document.
+        self.refusal_body: bytes | None = None
         #: The access key id that signed each object request, with its key
         #: (`None` for an unsigned request).
         self.signers: list[tuple[str, str | None]] = []
@@ -511,6 +514,8 @@ class _S3Handler(BaseHTTPRequestHandler):
             return
         signed = _CREDENTIAL.search(self.headers.get("Authorization") or "")
         self.server.signers.append((key, signed.group(1) if signed else None))
+        if key in self.server.refused and self.server.refusal_body is not None:
+            return self._reply(self.server.refused[key], self.server.refusal_body, body)
         if key in self.server.refused:
             error = "<Code>Refused</Code>"
             if self.server.echo_credentials:

@@ -8,7 +8,9 @@
 //! is wrapped in [`redacting`], so every error it returns, on the open and
 //! on each read after it, has them replaced by `<redacted>`, by the function
 //! the open of an icechunk repository by URL uses
-//! ([`crate::error::redact_secrets`]).
+//! ([`crate::error::redact_secrets`]). The answer of the server is cut down
+//! to its allowed fields first ([`crate::error::redact_message`]), before
+//! the keys are taken out of what is left.
 //!
 //! The store holds the keys only to compare with: they are never serialized.
 //! Every call to the store passes through here, and hands on what the store
@@ -57,7 +59,8 @@ impl Redacting {
     /// `err` without the secrets. Only the two kinds that carry the text of
     /// an `object_store` error can hold one (`store::storage_error`,
     /// `zarrs_object_store`); the others are built from keys and prefixes.
-    /// An I/O error that holds none is handed on as it is, with its source.
+    /// An I/O error whose text does not change is handed on as it is, with
+    /// its source.
     fn redact(&self, err: StorageError) -> StorageError {
         match err {
             StorageError::Other(text) => StorageError::Other(self.clean(&text)),
