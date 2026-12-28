@@ -422,6 +422,15 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   URL of a request nor the answer of the server: the AWS SDK it reads with
   prints neither. See
   "What an error message leaves out" in `docs/usage/errors.md`.
+- Two tests of icechunk repositories opened from an `s3://` URL no longer
+  fail now and then ([#322], #321). Both raced with the manifest preload,
+  which runs in the background of an open. One refused the manifests after
+  the open and expected the next read to fail; when the preload had
+  fetched them first, the read sent no request and worked. It refuses them
+  before the open now. The other counted late requests of an earlier open
+  with those of the icechunk session it compares with; it waits for them
+  now, and checks that the session asks for each manifest once. Only the
+  tests change.
 
 ## [0.8.0] - 2026-12-23
 
@@ -3696,5 +3705,6 @@ below.
 [#316]: https://github.com/AtmoScale/rustytree/pull/316
 [#317]: https://github.com/AtmoScale/rustytree/pull/317
 [#318]: https://github.com/AtmoScale/rustytree/pull/318
+[#322]: https://github.com/AtmoScale/rustytree/pull/322
 [#319]: https://github.com/AtmoScale/rustytree/pull/319
 [#320]: https://github.com/AtmoScale/rustytree/pull/320

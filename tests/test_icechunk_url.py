@@ -402,6 +402,9 @@ def test_repeat_open_applies_a_changed_stored_configuration(s3: S3Stub, repo: Re
     too: here, to preload every manifest instead of the coordinates', as an
     icechunk session then does."""
     _open(s3)
+    # Its preload of the four coordinate manifests runs in the background:
+    # a request of it that came later would be counted with the session's.
+    _preloaded(s3, 4)
     preload = icechunk.ManifestPreloadConfig(preload_if=_Condition.true())
     repository = icechunk.Repository.open(
         icechunk.local_filesystem_storage(str(repo.path)),
@@ -411,8 +414,8 @@ def test_repeat_open_applies_a_changed_stored_configuration(s3: S3Stub, repo: Re
     s3.put_tree(repo.path, PREFIX)
     s3.reads.clear()
     session = _session_store(s3, branch="main")
-    expected = _preloaded(s3, 7)
-    assert len(expected) >= 7  # one or more for each array
+    expected = _preloaded(s3, 8)
+    assert len(expected) == len(set(expected)) == 8, expected  # one for each array
     del session
     _, sent = _sent_by(s3, lambda: _open(s3))
     assert sent[0] == "repo"

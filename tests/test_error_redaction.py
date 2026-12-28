@@ -652,9 +652,15 @@ def test_an_icechunk_url_open_prints_no_url_and_no_body(
         )
 
     if failing == "read":
-        tree = open_()
+        # Refused before the open, which reads no manifest itself: its
+        # manifest preload runs in the background, `t` is named like a
+        # coordinate and its chunks are in its manifest, so a manifest the
+        # preload was given would serve the read with no request.
         s3.refused.update(dict.fromkeys(repository, 403))
+        tree = open_()
+        s3.reads.clear()
         message = failure(lambda: tree["t"].values)
+        assert {read.key for read in s3.reads} & set(repository), s3.reads
     else:
         s3.refused[f"{PREFIX}/repo"] = 403
         message = failure(open_)
