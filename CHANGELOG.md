@@ -11,6 +11,14 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ## [Unreleased]
 
+### Changed
+
+- Reviews: a pull request that changes `src/` or `python/rustytree/` gets one
+  short review instead of the multi-agent process of several rounds, and the
+  others get none ([#325]). The new check `review line` fails while such a pull
+  request has no line in its description that says how it was reviewed.
+  `tools/review/` and its tests are removed. No behavior change.
+
 ## [0.9.0] - 2026-12-28
 
 A minor release. These changes can affect existing code; each is described
@@ -3736,3 +3744,4 @@ below.
 [#319]: https://github.com/AtmoScale/rustytree/pull/319
 [#320]: https://github.com/AtmoScale/rustytree/pull/320
 [#322]: https://github.com/AtmoScale/rustytree/pull/322
+[#325]: https://github.com/AtmoScale/rustytree/pull/325
