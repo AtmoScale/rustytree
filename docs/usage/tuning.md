@@ -3,26 +3,29 @@
 ## Session cache
 
 Opening an icechunk `session.store` (or a `Session`) hands rustytree the
-session's serialized bytes, which carry the snapshot id and storage
-configuration but no fetched snapshot, manifests or connections. To avoid
-fetching the snapshot again on every open, rustytree keeps the live Rust-side
-sessions it builds in a process-wide cache keyed by those exact bytes:
+session's serialized bytes. These carry the snapshot id and storage
+configuration. They carry no fetched snapshot, manifests or connections.
 
-- Opening the same session again in the same process reuses the live session,
-  so the metadata walk skips the snapshot fetch and reuses warm connections and
-  icechunk's asset cache. Reviving a pickled array handle (see
-  [Distributed compute](dask.md#distributed-compute-daskdistributed--coiled))
-  goes through the same cache.
-- Up to **8** sessions are kept; the least recently used one is dropped when a
+To avoid fetching the snapshot again on every open, rustytree keeps the live
+Rust-side sessions it builds in a process-wide cache. The cache is keyed by those
+exact bytes:
+
+- Opening the same session again in the same process reuses the live session.
+  So the metadata walk skips the snapshot fetch and reuses warm connections and
+  icechunk's asset cache. Reviving a pickled array handle goes through the same
+  cache (see
+  [Distributed compute](dask.md#distributed-compute-daskdistributed--coiled)).
+- Up to **8** sessions are kept. The least recently used one is dropped when a
   ninth is opened.
 - Sessions with equal bytes share one live session. Separate
   `Repository.open` calls of the same snapshot usually serialize identically,
-  but can differ (for example for a repository with several virtual chunk
-  containers); each such session then gets its own entry and gains nothing
-  from the cache, which stays bounded at 8 entries either way. Sessions taken
-  from one already-open `Repository` object serialize identically, so opening
-  the repository once and calling `readonly_session(...)` on it for each open
-  keeps the cache effective, also for such repositories:
+  but can differ, for example for a repository with several virtual chunk
+  containers. Each such session then gets its own entry and gains nothing
+  from the cache. The cache stays bounded at 8 entries either way.
+- Sessions taken from one already-open `Repository` object serialize
+  identically. So open the repository once and call `readonly_session(...)` on
+  it for each open. This keeps the cache effective, also for repositories whose
+  separate opens serialize differently:
 
   ```python
   import icechunk
@@ -37,27 +40,32 @@ sessions it builds in a process-wide cache keyed by those exact bytes:
   tree2 = xr.open_datatree(repo.readonly_session("main").store, engine="rustytree")
   ```
 - A different snapshot, branch tip or credentials configuration is a different
-  entry: another kind of credentials, or other static keys, never reads
+  entry. So another kind of credentials, or other static keys, never reads
   through an old session. Refreshable credentials keep refreshing inside a
   cached session. rustytree only reads through cached sessions.
 - Environment credentials (`from_env`) are the exception: the session's bytes
-  say `from_env`, not which keys the environment held. For a repository
-  opened from its `s3://` URL, each open resolves the environment again and
-  its session replaces the cached one. For a session you pass
-  (`session.store`), a second session with equal bytes, built after you
-  changed `AWS_*` in the environment, still reuses the first one's live
-  session and signs with the keys that one resolved, until they expire. A
-  lazy array revived from a pickle in the same process reads through
-  whichever session is cached under its bytes. Call
-  `rustytree.clear_session_cache()` after changing the environment, or set
+  say `from_env`, not which keys the environment held.
+  - For a repository opened from its `s3://` URL, each open resolves the
+    environment again, and its session replaces the cached one.
+  - For a session you pass (`session.store`), take a second session with equal
+    bytes, built after you changed `AWS_*` in the environment. It still reuses
+    the first one's live session and signs with the keys that one resolved, until
+    they expire.
+  - A lazy array revived from a pickle in the same process reads through
+    whichever session is cached under its bytes.
+
+  Call `rustytree.clear_session_cache()` after changing the environment, or set
   `RUSTYTREE_NO_SESSION_CACHE`.
 - An anonymous open of a repository from its `s3://` URL (`"anon": True`) also
-  keeps the repository, with its connections, up to **8** of them. The next
-  open of the same URL and options asks S3 whether the repository changed. If
-  not, it reads neither the repository file nor a snapshot it has already
-  read. If it changed, the open reads the new file, so it always returns the
-  current tip of a branch. See
-  [Repeat opens of an `s3://` URL](#repeat-opens-of-an-s3-url).
+  keeps the repository, with its connections. Up to **8** repositories are kept.
+  The next open of the same URL and options asks S3 whether the repository
+  changed:
+  - If not, it reads neither the repository file nor a snapshot it has already
+    read.
+  - If it changed, the open reads the new file, so it always returns the current
+    tip of a branch.
+
+  See [Repeat opens of an `s3://` URL](#repeat-opens-of-an-s3-url).
 - Set the environment variable `RUSTYTREE_NO_SESSION_CACHE` (to any value) to
   bypass both caches: every open then builds a fresh session.
 - Call `rustytree.clear_session_cache()` to drop every cached session and
@@ -78,8 +86,8 @@ tree2 = xr.open_datatree(session.store, engine="rustytree")  # reuses the live s
 rustytree.clear_session_cache()                               # next open starts cold
 ```
 
-Like the tokio runtimes, cached sessions are not fork-safe: a process forked
-after an open must not reuse them (use the `spawn` start-method, see
+Like the tokio runtimes, cached sessions are not fork-safe. A process forked
+after an open must not reuse them. Use the `spawn` start-method (see
 [Distributed compute](dask.md#distributed-compute-daskdistributed--coiled)).
 
 ### Repeat opens of an `s3://` URL
@@ -94,33 +102,34 @@ What an open of an icechunk repository from its URL reuses in the same process:
 | `access_key_id` and `secret_access_key` | Nothing |
 
 - With `lazy_indexes=True` and a version already read, the question whether the
-  repository changed is the open's only request. A default open also reads its
-  index coordinates again, and another branch, tag or snapshot id its own
-  snapshot.
-- If that check does not finish within 5 seconds (a connection can die
-  unnoticed, for example when a laptop sleeps or changes network), the open
-  starts again with a new connection, as a first open does. What the open reads
-  after the check has icechunk's own, much longer timeouts.
+  repository changed is the open's only request.
+- A default open also reads its index coordinates again.
+- An open of another branch, tag or snapshot id also reads its own snapshot.
+- If that check does not finish within 5 seconds, the open starts again with a
+  new connection, as a first open does. (A connection can die unnoticed, for
+  example when a laptop sleeps or changes network.)
+- What the open reads after the check has icechunk's own, much longer timeouts.
 - The 5 seconds include downloading the repository file if it changed. On a slow
-  but healthy link that download can be cut, and the open then downloads the
-  file again from the start. This can repeat after every commit.
+  but healthy link that download can be cut. The open then downloads the file
+  again from the start. This can repeat after every commit.
 - Memory: a kept repository holds at most 8 different snapshots, with the
-  manifests read for them. The ninth starts again from none. On KLOT (185
-  groups) one snapshot takes about 10 MB, so its repository holds up to about
-  80 MB, and eight like it up to about 640 MB. Opening 40 KLOT snapshots one
-  after the other took the process to 320 MB at most, as without kept
-  repositories (340 MB).
+  manifests read for them. The ninth starts again from none.
+  - On KLOT (185 groups) one snapshot takes about 10 MB. So its repository holds
+    up to about 80 MB, and eight like it up to about 640 MB.
+  - Opening 40 KLOT snapshots one after the other took the process to 320 MB at
+    most. That is in line with a run without kept repositories (340 MB).
 - Those figures are for opens alone. The manifests of the variables you read
   afterwards come on top, up to icechunk's limit of 15,000,000 chunk references
   per repository.
 - Open trees of one repository share this cache. So a tree you keep open can
-  hold up to 8 snapshots (about 80 MB on KLOT), also after
+  hold up to 8 snapshots (about 80 MB on KLOT). It can do so also after
   `rustytree.clear_session_cache()`, until the tree and its arrays are dropped.
 - To reuse the connections with credentials, keep one icechunk `Repository`
   and pass `repo.readonly_session("main").store` for each open, as above.
 - A kept repository is only for opens with the same options and the same
-  environment variables. A change of an `~/.aws` file is not noticed: call
-  `rustytree.clear_session_cache()` after one that matters to an anonymous
+  environment variables.
+- A change of an `~/.aws` file is not noticed. Call
+  `rustytree.clear_session_cache()` after a change that matters to an anonymous
   open (a region or an endpoint).
 - A repository in icechunk's version-1 format is not kept.
 
@@ -142,13 +151,16 @@ RUSTYTREE_TIMING=1 python my_open_script.py
 | `marshal` | Converting the walk result into Python objects |
 
 The variable is read once per process, the first time an open reaches a
-span, and cached; changing it later in the same process has no effect.
+span, and cached. Changing it later in the same process has no effect.
 A line that cannot be written (stderr closed or a broken pipe) is
-dropped and never fails the open. When the variable is unset nothing
-is printed and opens behave as before. An `open_datatree(group=...)` subtree
-open walks each ancestor group in the same call (unless
-`include_ancestor_coords=False`), so it prints one set of spans. `benchmarks/open_store.py` times repeated opens of a
-store on S3; see `benchmarks/README.md`.
+dropped and never fails the open. When the variable is unset, nothing
+is printed and the behaviour of opens does not change.
+
+An `open_datatree(group=...)` subtree open walks each ancestor group in the same
+call (unless `include_ancestor_coords=False`), so it prints one set of spans.
+
+`benchmarks/open_store.py` times repeated opens of a store on S3. See
+`benchmarks/README.md`.
 
 ## Logging Icechunk requests (`RUSTYTREE_LOG`)
 
@@ -163,18 +175,19 @@ RUSTYTREE_LOG=icechunk=debug python my_open_script.py
 `icechunk=debug` shows the repository file, snapshot and manifest fetches.
 Chunk fetches are logged at TRACE, so seeing them needs `icechunk=trace`.
 
-When `RUSTYTREE_LOG` is unset or empty, `ICECHUNK_LOG` is used instead, so
+When `RUSTYTREE_LOG` is unset or empty, `ICECHUNK_LOG` is used instead. So
 `ICECHUNK_LOG=icechunk=debug` alone shows the requests of both packages. To
 keep `ICECHUNK_LOG` for the Icechunk Python package but silence rustytree,
-set `RUSTYTREE_LOG=off`. The rules below govern rustytree's output only: the
-Icechunk Python package reads `ICECHUNK_LOG` through its own filter, which
-applies a bare level to every crate, so on the usual `session.store` path
-`ICECHUNK_LOG=debug` or `ICECHUNK_LOG=trace` makes that package print AWS
-SDK lines, including custom header values and, depending on its AWS SDK
-version, the session token. When the
+set `RUSTYTREE_LOG=off`.
+
+The rules below govern rustytree's output only. The Icechunk Python package
+reads `ICECHUNK_LOG` through its own filter, which applies a bare level to every
+crate. So on the usual `session.store` path, `ICECHUNK_LOG=debug` or
+`ICECHUNK_LOG=trace` makes that package print AWS SDK lines. These include custom
+header values and, depending on its AWS SDK version, the session token. When the
 output may be shared, prefer `RUSTYTREE_LOG`, or `ICECHUNK_LOG=icechunk=<level>`.
 
-**Accepted values.** The value is a comma-separated list of entries; each
+**Accepted values.** The value is a comma-separated list of entries. Each
 entry is trimmed, and an empty entry (a trailing or doubled comma) is
 skipped. Every other entry must be one of:
 
@@ -185,19 +198,24 @@ skipped. Every other entry must be one of:
   digit) joined by `::`, such as `icechunk`, `icechunk::asset_manager` or
   `aws_sigv4`. Each target at most once per value.
 
-Anything else makes the whole value invalid: an empty target (`=trace`), a
-word that is not a level (a misspelled level such as `debgu`, a bare target
-such as `icechunk`, or a number), whitespace inside an entry
-(`icechunk =debug`), more than one `=`, or the span and field directives of
-`tracing-subscriber`'s `EnvFilter` (`[`, `]`, `{`, `}`). An invalid value
-prints one line naming the variable and the reason to stderr, and logging
-stays off; the open still succeeds. Icechunk's documented forms
+Anything else makes the whole value invalid:
+
+- an empty target (`=trace`);
+- a word that is not a level (a misspelled level such as `debgu`, a bare target
+  such as `icechunk`, or a number);
+- whitespace inside an entry (`icechunk =debug`);
+- more than one `=`;
+- the span and field directives of `tracing-subscriber`'s `EnvFilter` (`[`, `]`,
+  `{`, `}`).
+
+An invalid value prints one line naming the variable and the reason to stderr,
+and logging stays off. The open still succeeds. Icechunk's documented forms
 (`icechunk=info`, `trace`, `icechunk=trace`,
 `debug,icechunk=trace,rustls=info,h2=info,hyper=info`) are all valid.
 
 **Which crates are logged.** A target applies to its own events and to
 those of its `::` sub-paths, never to a crate whose name merely starts with
-it: `aws=trace` enables a crate named `aws` only, not `aws_sigv4`, and
+it. So `aws=trace` enables a crate named `aws` only, not `aws_sigv4`, and
 `aws_smithy_runtime=debug` does not enable `aws_smithy_runtime_api`. Two
 names are special:
 
@@ -206,29 +224,38 @@ names are special:
 - `rustytree` is an alias for rustytree's own target, `_rustytree` (the name
   the compiled library is built under).
 
-A bare level applies only to those two: `RUSTYTREE_LOG=trace` means
-`icechunk=trace,rustytree=trace` and nothing else, and the same holds for a
-bare level in `ICECHUNK_LOG` as far as rustytree's output goes. The Icechunk
-Python package applies a bare `ICECHUNK_LOG` level to every crate, so its
-own lines can include custom header values and, depending on its AWS SDK
-version, the session token; prefer
-`RUSTYTREE_LOG`, or `ICECHUNK_LOG=icechunk=<level>`, when the output may be
-shared. A level written for one of them by name wins
-over the bare level (`debug,icechunk=trace` logs Icechunk at `trace`). When
-several entries apply to an event, the one with the longest target decides,
-so `trace,icechunk::asset_manager=info` or `icechunk=debug,icechunk_s3=off`
-narrow one part of Icechunk. Any other crate is logged only when the value
-names it, for example `aws_config=debug` or `hyper_util=debug`; rustytree
-then prints whatever that crate emits. Name such a crate only on purpose:
-the AWS SDK and HTTP crates can print credentials, such as the values of
-custom headers passed with
-`icechunk.s3_storage(headers=..., read_headers=..., write_headers=...)`,
-which appear in the span context of their events. The AWS SDK crates linked
-since the Icechunk 2.4 bump print the session token of a signed request
-(`aws_sigv4` at `trace`) and an ECS/EKS container authorization token
-(`aws_config` at `warn`) as a length only, where earlier versions printed
-the values; that redaction is the SDK's, not rustytree's, and other crates
-or later versions may differ. Do not share such output.
+Levels and targets combine as follows:
+
+- A bare level applies only to those two names. `RUSTYTREE_LOG=trace` means
+  `icechunk=trace,rustytree=trace` and nothing else. The same holds for a
+  bare level in `ICECHUNK_LOG` as far as rustytree's output goes.
+- The Icechunk Python package applies a bare `ICECHUNK_LOG` level to every
+  crate. So its own lines can include custom header values and, depending on its
+  AWS SDK version, the session token. When the output may be shared, prefer
+  `RUSTYTREE_LOG`, or `ICECHUNK_LOG=icechunk=<level>`.
+- A level written for one of the two by name wins over the bare level
+  (`debug,icechunk=trace` logs Icechunk at `trace`).
+- When several entries apply to an event, the one with the longest target
+  decides. So `trace,icechunk::asset_manager=info` or
+  `icechunk=debug,icechunk_s3=off` narrow one part of Icechunk.
+- Any other crate is logged only when the value names it, for example
+  `aws_config=debug` or `hyper_util=debug`. rustytree then prints whatever that
+  crate emits.
+
+Name such a crate only on purpose. The AWS SDK and HTTP crates can print
+credentials, such as the values of custom headers passed with
+`icechunk.s3_storage(headers=..., read_headers=..., write_headers=...)`. These
+values appear in the span context of their events.
+
+The AWS SDK crates linked since Icechunk 2.4 print two secrets as a
+length only:
+
+- the session token of a signed request (`aws_sigv4` at `trace`);
+- an ECS/EKS container authorization token (`aws_config` at `warn`).
+
+Earlier versions printed the values. That redaction is the SDK's, not
+rustytree's, and other crates or later versions may differ. Do not share such
+output.
 
 To diagnose a slow or stalled request on S3, name the crates that report
 attempts, retries and connections next to Icechunk's own events:
@@ -240,19 +267,20 @@ RUSTYTREE_LOG=icechunk=trace,aws_smithy_runtime=debug,hyper_util=debug python my
 ```
 
 The variable is read once per process, when rustytree's compiled extension
-is first loaded (the first open, or the first array unpickled on a dask
-worker); changing it later has no effect. A value that cannot be parsed
-prints one line naming the variable to stderr and leaves logging off; the
-open still succeeds. When neither variable is set (or both are empty),
-nothing is installed and nothing is printed. A log line that cannot be
-written (stderr closed or a broken pipe) is dropped. rustytree adds no
+is first loaded. That is the first open, or the first array unpickled on a dask
+worker. Changing it later has no effect.
+
+A value that cannot be parsed prints one line naming the variable to stderr and
+leaves logging off. The open still succeeds. When neither variable is set (or
+both are empty), nothing is installed and nothing is printed. A log line that
+cannot be written (stderr closed or a broken pipe) is dropped. rustytree adds no
 fields to the lines it prints. `RUSTYTREE_TIMING` is separate and unchanged.
 
 ## Faster first open
 
 `engine="rustytree"` is the normal way to open. To find a plugin engine such as
 `rustytree` by its name, xarray imports every engine plugin that other packages
-install, so with others installed, such as rioxarray's, the first open of a
+install. So with others installed, such as rioxarray's, the first open of a
 process is slower. Passing the backend class skips those imports:
 
 ```python
@@ -267,30 +295,35 @@ tree = xr.open_datatree("/path/to/store.zarr", engine=RustytreeBackendEntrypoint
 | zarr, dask, netCDF4, h5netcdf, scipy | 0.17 s | 0.16 s |
 | the same and rioxarray | 0.62 s | 0.16 s |
 
-Medians of 15 new processes each, timed after `import xarray` and including the
-import of rustytree: the released rustytree 0.8.0 wheel (a release build),
-xarray 2026.12.0, Python 3.13, a Linux laptop, a store of 10 groups on local
-disk.
+The times are medians of 15 new processes each. They are timed after
+`import xarray` and include the import of rustytree. The setup was:
+
+- the released rustytree 0.8.0 wheel (a release build);
+- xarray 2026.12.0 and Python 3.13;
+- a Linux laptop;
+- a store of 10 groups on local disk.
 
 The cost is paid once per process, and both forms give the same result (with
 `chunks=`, the names of the Dask arrays differ).
 
 ## Faster opens of a large tree
 
-On a tree of hundreds of groups, these two keywords together usually open faster. First
-check that your store is not one of these:
+On a tree of hundreds of groups, these two keywords together usually open faster.
+First check that your store is not one of these:
 
 - **Child groups store their own copy of an ancestor's dimension coordinate**, for example
-  because the store was written group by group with `ds.to_zarr(group=...)`. Then
-  `lazy_indexes=True` can be much slower than a default open: the copies are read at open,
-  one at a time. With 32 such groups and 60 ms per request (a local S3 stand-in), the open
-  took 2.10 s with both keywords and 0.37 s by default, and it grows with the number of
-  groups. Time both opens on your store.
+  because the store was written group by group with `ds.to_zarr(group=...)`.
+  - Then `lazy_indexes=True` can be much slower than a default open: the copies are read at
+    open, one at a time.
+  - With 32 such groups and 60 ms per request (a local S3 stand-in), the open took 2.10 s
+    with both keywords and 0.37 s by default. The time grows with the number of groups.
+  - Time both opens on your store.
 - **A group has a variable named like an ancestor's dimension coordinate, on other
-  dimensions** (a *shadowed* coordinate). Then keep the default
-  `create_default_indexes=True`. Without it the groups below have no labels for that
-  dimension, and `.sel` by that name with integers (one, a list or a slice of them) selects
-  by position, without an error. `engine="zarr"` does the same with that keyword.
+  dimensions** (a *shadowed* coordinate).
+  - Then keep the default `create_default_indexes=True`.
+  - Without it the groups below have no labels for that dimension. `.sel` by that name with
+    integers (one, a list or a slice of them) then selects by position, without an error.
+  - `engine="zarr"` does the same with that keyword.
 
 [Two kinds of store to check first](lazy.md#two-kinds-of-store-to-check-first) has an
 example of each. The public KLOT store is neither:
@@ -318,5 +351,5 @@ tree = xr.open_datatree(
 
 Do not pass `create_default_indexes=False` alone: the tree then has no indexes at all, and
 the coordinates are still read. [Lazy indexes](lazy.md#lazy-indexes-lazy_indexestrue) says
-what else changes with these keywords, and
-[Measurements](lazy.md#measurements) how the times were taken.
+what else changes with these keywords.
+[Measurements](lazy.md#measurements) says how the times were taken.
