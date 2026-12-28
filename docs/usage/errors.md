@@ -366,4 +366,4 @@ See [Icechunk session that cannot be decoded](#icechunk-session-that-cannot-be-d
 
 Glob patterns that match no paths return a DataTree with just an
 empty root node. An empty match is valid for globs. This mirrors
-[a change in xarray](https://github.com/pydata/xarray/pull/11302).
+[a proposed change to xarray](https://github.com/pydata/xarray/pull/11302).
