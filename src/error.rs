@@ -476,7 +476,7 @@ fn allowed_fields(answer: &str) -> Option<String> {
             rest = after;
             (name, "")
         } else {
-            let (value, closing) = after.split_at(after.find('<')?);
+            let (value, closing) = after.split_at(text_end(after)?);
             rest = closing
                 .strip_prefix("</")?
                 .strip_prefix(name)?
@@ -500,6 +500,19 @@ fn allowed_fields(answer: &str) -> Option<String> {
         shown.extend([" (", &left_out.to_string(), MORE_NOT_SHOWN]);
     }
     Some(shown)
+}
+
+/// Where the text of an element ends in `content`: at its first `<`, but
+/// for those of the `<redacted>` an earlier pass wrote into it.
+fn text_end(content: &str) -> Option<usize> {
+    let mut searched = 0;
+    loop {
+        let end = searched + content[searched..].find('<')?;
+        if !content[end..].starts_with(REDACTED) {
+            return Some(end);
+        }
+        searched = end + REDACTED.len();
+    }
 }
 
 /// `text` without the userinfo and the query string of each URL in it
@@ -1455,6 +1468,19 @@ mod tests {
             let once = redact_message(&format!("{ANSWER_LEAD}{answer}"));
             assert_eq!(redact_message(&once), once, "{answer}");
         }
+        // After the store took its keys out of the fields, too.
+        let keyless = format!(
+            "{ANSWER_LEAD}<Error><Code><redacted></Code><Message><redacted>, <redacted> \
+             and <redacted></Message></Error>"
+        );
+        assert_eq!(redact_message(&keyless), keyless);
+        // `<redacted>` is the only `<` a text may hold.
+        assert_eq!(
+            redact_message(&format!(
+                "{ANSWER_LEAD}<Error><Message><redacted <b>Zq9XkP2m</b></Message></Error>"
+            )),
+            format!("{ANSWER_LEAD}{ANSWER_NOT_SHOWN}")
+        );
         // A count is carried, and only a number is one.
         assert_eq!(
             redact_message(&format!(
