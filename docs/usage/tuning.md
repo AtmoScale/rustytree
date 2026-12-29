@@ -279,33 +279,45 @@ fields to the lines it prints. `RUSTYTREE_TIMING` is separate and unchanged.
 
 ## Faster first open
 
-`engine="rustytree"` is the normal way to open. To find a plugin engine such as
-`rustytree` by its name, xarray imports every engine plugin that other packages
-install. So with others installed, such as rioxarray's, the first open of a
-process is slower. Passing the backend class skips those imports:
+Import rustytree before the first open of a process:
 
 ```python
+import rustytree
 import xarray as xr
-from rustytree import RustytreeBackendEntrypoint
 
-tree = xr.open_datatree("/path/to/store.zarr", engine=RustytreeBackendEntrypoint)
+tree = xr.open_datatree("/path/to/store.zarr", engine="rustytree")
 ```
 
-| Installed with rustytree | First open, `engine="rustytree"` | First open, backend class |
-| --- | --- | --- |
-| zarr, dask, netCDF4, h5netcdf, scipy | 0.17 s | 0.16 s |
-| the same and rioxarray | 0.62 s | 0.16 s |
+The import is not required. Without it, xarray imports every engine plugin that
+other packages install, to find `rustytree` by its name. So with others
+installed, such as those of rioxarray, cfgrib and xradar, the first open is
+slower. `import rustytree` adds the engine to xarray's own list, and xarray
+then finds it without importing the others.
 
-The times are medians of 15 new processes each. They are timed after
+| Before the first open | First open |
+| --- | --- |
+| only `import xarray` | 0.65 s |
+| `import rustytree` too | 0.11 s |
+
+The times are medians of 11 new processes each. They are timed after
 `import xarray` and include the import of rustytree. The setup was:
 
-- the released rustytree 0.8.0 wheel (a release build);
-- xarray 2026.12.0 and Python 3.13;
-- a Linux laptop;
+- a release build of rustytree 0.9.0 with the Python files of this change;
+- xarray 2026.12.0 and Python 3.12, with zarr, dask, netCDF4, h5netcdf, scipy,
+  rioxarray, cfgrib and xradar installed;
+- a 4-CPU cloud machine;
 - a store of 10 groups on local disk.
 
-The cost is paid once per process, and both forms give the same result (with
-`chunks=`, the names of the Dask arrays differ).
+The cost is paid once per process, and the opened tree is the same.
+
+Skipping the other plugins also skips what importing them sets up. To use the
+`.rio` or `.xradar` accessor, import rioxarray or xradar yourself: after
+`import rustytree`, an open no longer does it for you.
+
+xarray's list is not part of its public API. If a later xarray changes it, the
+open still works, at the slower speed. Passing the backend class,
+`engine=rustytree.RustytreeBackendEntrypoint`, skips the other plugins too and
+does not depend on the list.
 
 ## Faster opens of a large tree
 

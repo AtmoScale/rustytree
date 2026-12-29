@@ -7,8 +7,11 @@ plugin discovery) doesn't pay the cdylib load cost upfront.
 
 from importlib import metadata as _metadata
 
+from rustytree._engine_name import register_engine
 from rustytree._index import LazyIndex, to_pandas_indexes
 from rustytree.backend import RustytreeBackendEntrypoint
+
+register_engine("rustytree", RustytreeBackendEntrypoint)
 
 
 def clear_session_cache() -> None:
