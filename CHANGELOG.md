@@ -16,7 +16,7 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 - The extra `icechunk` ([#330], #259): `pip install "rustytree-xarray[icechunk]"`
   installs a Python icechunk that this rustytree supports. icechunk stays
   optional. CI now also runs the tests on the oldest version of that range.
-- Arrays whose chunks are GRIB messages now open and read ([#NNN]): the codec
+- Arrays whose chunks are GRIB messages now open and read ([#337]): the codec
   `gribberish`, as in the virtual Icechunk stores that dynamical.org publishes
   of NOAA and ECMWF models. An open of one failed with `codec gribberish is not
   supported`. The decoder is built in: the Python package gribberish is not
@@ -24,7 +24,7 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   Linux). Such a store has to be opened through a session that authorizes the
   bucket of the GRIB files
   (`docs/getting-started.md`, *GRIB files*).
-- The `scale_offset` filter of Zarr v3 ([#NNN]), which those stores also use,
+- The `scale_offset` filter of Zarr v3 ([#337]), which those stores also use,
   for integers, `float32` and `float64`.
 
 ### Changed
@@ -3817,3 +3817,4 @@ below.
 [#329]: https://github.com/AtmoScale/rustytree/pull/329
 [#330]: https://github.com/AtmoScale/rustytree/pull/330
 [#331]: https://github.com/AtmoScale/rustytree/pull/331
+[#337]: https://github.com/AtmoScale/rustytree/pull/337
