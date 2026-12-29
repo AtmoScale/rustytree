@@ -341,7 +341,7 @@ fn payload_is_fixed(payload: &ChunkPayload, read_from: SystemTime) -> bool {
 
 /// The array path and chunk coordinates icechunk reads for the store key
 /// `key`, as `icechunk::Store` parses a chunk key (its private `Key::parse`
-/// in icechunk 2.5.0, `src/store.rs`): the text before the last `c` is the
+/// in icechunk 2.6.0, `src/store.rs`): the text before the last `c` is the
 /// array, the `/`-separated numbers after it the coordinates. `None` for a
 /// key it would not read as a chunk key with coordinates (a metadata key,
 /// Zarr v2 keys, `.` separators), which no shard read here sends.
