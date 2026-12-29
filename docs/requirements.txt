@@ -3,6 +3,7 @@
 # release of one could fail the docs check of an unrelated PR.
 sphinx==9.2.0
 myst-parser==5.2.1
+myst-nb==1.4.0
 pydata-sphinx-theme==0.25.0
 sphinx-copybutton==0.5.2
 sphinx-design==0.8.0

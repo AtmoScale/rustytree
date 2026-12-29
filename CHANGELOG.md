@@ -69,13 +69,16 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   others get none ([#325]). The new check `review line` fails while such a pull
   request has no line in its description that says how it was reviewed.
   `tools/review/` and its tests are removed. No behavior change.
-- The demo notebook `notebooks/klot_demo.ipynb` is rewritten ([#331], #247). It
-  no longer opens the full tree with `chunks={}`, which takes several GB of
-  memory. It starts with a store that is not radar data, a CT scan in four
-  resolutions. Then it times the same open of the KLOT archive with both
-  engines, checks that the two trees are the same, and shows `lazy_indexes=True`,
-  `group_filter=` and a plot of one scan. Its first code cell names the packages
-  to install. No behavior change.
+- The demo notebook `notebooks/klot_demo.ipynb` is rewritten and split into three
+  that each run by themselves ([#331], [#334], #247). `demo.ipynb` is a short
+  introduction with a store that is not radar data, a CT scan in four resolutions.
+  `demo_era5.ipynb` reads a map and a time series from Earthmover's ERA5 store, and
+  needs a rustytree newer than 0.9.0. `demo_radar.ipynb` times the same open of the
+  KLOT archive with both engines, checks that the two trees are the same, and shows
+  `lazy_indexes=True`, `group_filter=` and a plot of one scan. It no longer opens
+  the full tree with `chunks={}`, which takes several GB of memory. The first code
+  cell of each names the packages to install. They are now in `docs/demos/`, and
+  the documentation site shows them as pages. No behavior change.
 - The release workflow no longer installs a `stable` Rust compiler before it
   builds the wheels ([#328], #265). No wheel used it: `maturin-action` installs
   the version pinned in `rust-toolchain.toml`. No behavior change.
@@ -3811,4 +3814,5 @@ below.
 [#329]: https://github.com/AtmoScale/rustytree/pull/329
 [#330]: https://github.com/AtmoScale/rustytree/pull/330
 [#331]: https://github.com/AtmoScale/rustytree/pull/331
+[#334]: https://github.com/AtmoScale/rustytree/pull/334
 [#336]: https://github.com/AtmoScale/rustytree/pull/336
