@@ -356,7 +356,7 @@ tree = xr.open_datatree(
 - `lazy_indexes=True` (rustytree) leaves the dimension coordinates unread at open, except the
   copies above. Each is read when it is first used. On KLOT, that takes the open from 3.76 s
   to 1.48 s.
-- Leave xarray's `create_default_indexes` at its default, `True`. After 0.9.0 its pass over
+- Leave xarray's `create_default_indexes` at its default, `True`. From 0.10.0 on, its pass over
   the tree returns at once when `lazy_indexes=True` has already indexed every coordinate.
 
 Do not pass `create_default_indexes=False` without `lazy_indexes=True`: the tree then has
