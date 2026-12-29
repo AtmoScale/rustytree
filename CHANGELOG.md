@@ -11,8 +11,24 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ## [Unreleased]
 
+### Added
+
+- The extra `icechunk` ([#330], #259): `pip install "rustytree-xarray[icechunk]"`
+  installs a Python icechunk that this rustytree supports. icechunk stays
+  optional. CI now also runs the tests on the oldest version of that range.
+
 ### Changed
 
+- After `import rustytree`, the first `engine="rustytree"` open of a process no
+  longer imports the engine plugins of other packages, such as those of
+  rioxarray, cfgrib and xradar ([#329], #290). With these three installed, a
+  first open of a small local store went from 0.61 s to 0.11 s, the import of
+  rustytree included (medians of 11 new processes, release build, a 4-CPU cloud
+  machine). Without the import, an open works as before. rustytree adds itself
+  to `BACKEND_ENTRYPOINTS`, a dict of xarray that is not public. Where xarray
+  lacks it or has changed it, nothing is added and opens work as before.
+  - A script that uses the `.rio` or `.xradar` accessor has to import rioxarray
+    or xradar itself. The open used to import them as a side effect.
 - Tree opens (`xr.open_datatree`, `xr.open_groups`) spend less time in Python
   ([#327], #311), with no change to the call or to the tree:
   - Python's garbage collector is off while the tree is built, then back as it
@@ -31,6 +47,19 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   `s3://` URL with `lazy_indexes=True` and nothing else for speed, the Python
   part went from 0.67 s to 0.30 s and the whole open from 1.24 s to 0.91 s
   (medians of 9 new processes, release build, a 4-CPU cloud machine).
+- rustytree links Icechunk 2.6 ([#330], #258): `icechunk` goes from 2.5.0 to
+  2.6.0 and `zarrs_icechunk` from 0.8 to 0.9. A session with requester-pays
+  credentials for its virtual chunks now opens
+  (`icechunk.s3_credentials(..., requester_pays=True)` or
+  `icechunk.gcs_credentials(..., billing_project=...)`). It failed with
+  ``unknown variant `s3_requester_pays` `` (or `gcs_requester_pays`).
+  - The supported Python package is now `icechunk>=2.5,<2.7`: 2.6 is new, and
+    2.5 still works, with no need to upgrade it.
+  - One read with Python icechunk 2.5 stops working: virtual chunks in a
+    container declared with `requester_pays=True`, which 2.5 can only read with
+    plain credentials. It now fails with an error that names the credentials
+    to use; they need Python icechunk 2.6. Python icechunk 2.6 refuses that
+    mix itself, when it opens the repository.
 - Reviews: a pull request that changes `src/` or `python/rustytree/` gets one
   short review instead of the multi-agent process of several rounds, and the
   others get none ([#325]). The new check `review line` fails while such a pull
@@ -3769,4 +3798,6 @@ below.
 [#322]: https://github.com/AtmoScale/rustytree/pull/322
 [#325]: https://github.com/AtmoScale/rustytree/pull/325
 [#327]: https://github.com/AtmoScale/rustytree/pull/327
+[#329]: https://github.com/AtmoScale/rustytree/pull/329
+[#330]: https://github.com/AtmoScale/rustytree/pull/330
 [#331]: https://github.com/AtmoScale/rustytree/pull/331
