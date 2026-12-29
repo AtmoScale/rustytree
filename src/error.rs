@@ -239,8 +239,7 @@ const KNOWN_TAGS: &[&str] = &[
     // `AzureStaticCredentials` and `AzureRefreshableCredential`,
     // `GcsStaticCredentials`, `S3Credentials` (as `GcsCredentials` and
     // `AzureCredentials`), `Credentials`, and the `ObjectStoreBackend` impls
-    // (tag `object_store_provider_type`), of icechunk 2.5.0, but for the two
-    // names marked.
+    // (tag `object_store_provider_type`), of icechunk 2.6.0.
     "access_key",
     "anonymous",
     "application_credentials",
@@ -250,7 +249,7 @@ const KNOWN_TAGS: &[&str] = &[
     "from_env",
     "gcs",
     "gcs_object_store_provider",
-    "gcs_requester_pays", // `Credentials` of icechunk 2.6.0 (#258)
+    "gcs_requester_pays",
     "http_access",
     "http_object_store_provider",
     "in_memory_object_store_provider",
@@ -259,7 +258,7 @@ const KNOWN_TAGS: &[&str] = &[
     "refreshable",
     "s3",
     "s3_object_store_provider",
-    "s3_requester_pays", // `Credentials` of icechunk 2.6.0 (#258)
+    "s3_requester_pays",
     "s_a_s_token",
     "service_account",
     "service_account_key",
@@ -810,11 +809,10 @@ mod tests {
 
     /// Fails when a bump of the icechunk crate brings a tag that
     /// [`KNOWN_TAGS`] lacks, or drops one it holds: the list is the tags of
-    /// the linked crate and the newer ones named below, and no others. It
-    /// sees the types probed here only: probe a new tagged type of the
-    /// credentials or the storage here too.
+    /// the linked crate and no others. It sees the types probed here only:
+    /// probe a new tagged type of the credentials or the storage here too.
     #[test]
-    fn known_tags_are_those_the_linked_icechunk_expects_and_the_newer_ones() {
+    fn known_tags_are_those_the_linked_icechunk_expects() {
         use icechunk::config::{
             AzureCredentials, AzureStaticCredentials, Credentials, GcsCredentials,
             GcsStaticCredentials, S3Credentials,
@@ -839,13 +837,6 @@ mod tests {
             expected_impls::<Box<dyn AzureCredentialsFetcher>>("az_credentials_fetcher_type"),
         ]
         .concat();
-        // Of icechunk 2.6.0. Once the crate linked here knows them, this
-        // fails: take them out of here, and the note off the list.
-        let newer = ["s3_requester_pays", "gcs_requester_pays"];
-        for tag in newer {
-            assert!(!expected.iter().any(|known| known == tag), "{tag}");
-        }
-        expected.extend(newer.map(str::to_owned));
         // Equal to the list as it is written: in order, and no name twice.
         expected.sort();
         expected.dedup();
