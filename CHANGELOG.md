@@ -73,7 +73,8 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   KLOT archive with both engines, checks that the two trees are the same, and shows
   `lazy_indexes=True`, `group_filter=` and a plot of one scan. It no longer opens
   the full tree with `chunks={}`, which takes several GB of memory. The first code
-  cell of each names the packages to install. No behavior change.
+  cell of each names the packages to install. They are now in `docs/demos/`, and
+  the documentation site shows them as pages. No behavior change.
 - The release workflow no longer installs a `stable` Rust compiler before it
   builds the wheels ([#328], #265). No wheel used it: `maturin-action` installs
   the version pinned in `rust-toolchain.toml`. No behavior change.

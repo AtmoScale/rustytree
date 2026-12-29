@@ -98,6 +98,13 @@ Install rustytree and open a store.
 Find your task and the page that covers it.
 :::
 
+:::{grid-item-card} Demos
+:link: demos
+:link-type: doc
+
+Notebooks that open public stores: a CT scan, ERA5, a radar archive.
+:::
+
 :::{grid-item-card} Performance
 :link: performance
 :link-type: doc
@@ -142,6 +149,7 @@ them, start with the first release after 0.8.0. The
 
 getting-started
 usage
+demos
 performance
 api
 ```

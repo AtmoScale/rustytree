@@ -31,7 +31,7 @@ notebooks import; they are not in the `dev` extra:
 
 ```bash
 uv pip install jupyterlab xradar cmweather matplotlib
-.venv/bin/jupyter lab notebooks/
+.venv/bin/jupyter lab docs/demos/
 ```
 
 None of them needs AWS credentials: they read public stores anonymously.
@@ -66,6 +66,11 @@ uvx --python 3.13 --from sphinx --with-requirements docs/requirements.txt \
 The packages of the site are pinned in `docs/requirements.txt`. The cards and
 tabs come from [`sphinx-design`](https://sphinx-design.readthedocs.io/) and its
 `:::` blocks, which GitHub shows as plain text.
+
+The demo notebooks in `docs/demos/` are pages of the site too, through
+[`myst-nb`](https://myst-nb.readthedocs.io/). The build does not run them: it shows
+the outputs saved in the files. So run a notebook from top to bottom, and save it,
+before you commit a change to it.
 
 This needs no Rust build. `-W` makes every warning an error. Links to other
 projects (`intersphinx_mapping` in `docs/conf.py`) need the network; a site that

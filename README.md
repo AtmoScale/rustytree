@@ -127,11 +127,11 @@ platforms.
 - [Architecture](https://rustytree.readthedocs.io/en/latest/architecture.html):
   how it works inside.
 - Demo notebooks, on public data:
-  [a short introduction](https://github.com/AtmoScale/rustytree/blob/main/notebooks/demo.ipynb)
+  [a short introduction](https://github.com/AtmoScale/rustytree/blob/main/docs/demos/demo.ipynb)
   with a CT scan,
-  [the ERA5 climate record](https://github.com/AtmoScale/rustytree/blob/main/notebooks/demo_era5.ipynb)
+  [the ERA5 climate record](https://github.com/AtmoScale/rustytree/blob/main/docs/demos/demo_era5.ipynb)
   (needs a version newer than 0.9.0), and
-  [the radar archive](https://github.com/AtmoScale/rustytree/blob/main/notebooks/demo_radar.ipynb)
+  [the radar archive](https://github.com/AtmoScale/rustytree/blob/main/docs/demos/demo_radar.ipynb)
   opened with both engines.
 - [Contributing](https://rustytree.readthedocs.io/en/latest/contributing.html):
   build from source, run the tests, open a pull request.

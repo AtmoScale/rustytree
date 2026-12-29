@@ -15,20 +15,24 @@ project = "rustytree"
 author = "The rustytree developers"
 
 extensions = [
-    "myst_parser",
+    "myst_nb",  # loads myst_parser, and reads the notebooks of demos/
     "sphinx.ext.autodoc",
     "sphinx.ext.intersphinx",
     "sphinx.ext.napoleon",
     "sphinx_copybutton",
     "sphinx_design",
 ]
-exclude_patterns = ["_build"]
+exclude_patterns = ["_build", "**/.ipynb_checkpoints"]
 
 # `:::` fences, for the cards and tabs of sphinx-design.
 myst_enable_extensions = ["colon_fence"]
 
 # Give headings the anchors GitHub gives them, so `getting-started.md#inputs` works in both.
 myst_heading_anchors = 4
+
+# Show the outputs saved in the notebooks. Running them here would read large remote
+# stores, and needs the compiled package.
+nb_execution_mode = "off"
 
 # Docstrings put plain names in single backticks.
 default_role = "code"
@@ -82,7 +86,8 @@ html_context = {
 }
 # The address of the published page, for search engines; set on Read the Docs only.
 html_baseurl = os.environ.get("READTHEDOCS_CANONICAL_URL", "")
-# Only the user guide (usage.md) has pages below it; the others would show an empty left sidebar.
+# Only the user guide (usage.md) and the demos (demos.md) have pages below them;
+# the others would show an empty left sidebar.
 html_sidebars = {
     page: []
     for page in [
@@ -105,5 +110,5 @@ html_theme_options = {
     "github_url": "https://github.com/AtmoScale/rustytree",
     "use_edit_page_button": True,
     # The top bar holds the first pages of index.md's toctrees; the rest go under "More".
-    "header_links_before_dropdown": 4,
+    "header_links_before_dropdown": 5,
 }
