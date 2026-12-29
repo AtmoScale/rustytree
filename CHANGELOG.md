@@ -67,8 +67,9 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   `tools/review/` and its tests are removed. No behavior change.
 - The demo notebook is rewritten and is now `notebooks/demo.ipynb`, not
   `notebooks/klot_demo.ipynb` ([#331], [#334], #247). It no longer opens the full
-  tree with `chunks={}`, which takes several GB of memory. It starts with a store
-  that is not radar data, a CT scan in four resolutions. Then it times the same
+  tree with `chunks={}`, which takes several GB of memory. It starts with two
+  stores that are not radar data: a CT scan in four resolutions, and Earthmover's
+  ERA5 store, which needs a rustytree newer than 0.9.0. Then it times the same
   open of the KLOT archive with both engines, checks that the two trees are the
   same, and shows `lazy_indexes=True`, `group_filter=` and a plot of one scan. Its
   first code cell names the packages to install. No behavior change.
