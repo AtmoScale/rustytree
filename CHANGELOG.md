@@ -15,7 +15,7 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 - After `import rustytree`, the first `engine="rustytree"` open of a process no
   longer imports the engine plugins of other packages, such as those of
-  rioxarray, cfgrib and xradar ([#NNN], #290). With these three installed, a
+  rioxarray, cfgrib and xradar ([#329], #290). With these three installed, a
   first open of a small local store went from 0.61 s to 0.11 s, the import of
   rustytree included (medians of 11 new processes, release build, a 4-CPU cloud
   machine). Without the import, an open works as before. rustytree adds itself
@@ -3774,3 +3774,4 @@ below.
 [#322]: https://github.com/AtmoScale/rustytree/pull/322
 [#325]: https://github.com/AtmoScale/rustytree/pull/325
 [#327]: https://github.com/AtmoScale/rustytree/pull/327
+[#329]: https://github.com/AtmoScale/rustytree/pull/329
