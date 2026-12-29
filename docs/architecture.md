@@ -384,6 +384,7 @@ rustytree/
 │   ├── __init__.py
 │   ├── backend.py            # RustytreeBackendEntrypoint + _RustyDataStore shim
 │   ├── _decode_plan.py       # per-open decode plans (one decode per group layout)
+│   ├── _gc_pause.py          # garbage collector off while a tree is built
 │   ├── _index.py             # LazyIndex (lazy_indexes=True) and to_pandas_indexes
 │   └── _array.py             # RustyBackendArray (xarray BackendArray adapter)
 ├── tests/
@@ -751,9 +752,9 @@ a common non-root prefix.
 A radar store holds hundreds of groups with a handful of layouts, and
 xarray's CF decoding of a group depends on its layout and the decoding
 options alone (the variable names, and each variable's dtype, dimension
-names, attributes and codec setup), except where xarray infers a CF time
+names and attributes), except where xarray infers a CF time
 dtype from the stored values. The walk gives every variable a signature
-string holding those (`var_signature` in `src/walk.rs`, built off the GIL;
+string holding those and its codec setup (`var_signature` in `src/walk.rs`, built off the GIL;
 the shape and chunk shape are left out, except that a sharded array on a
 `regular` grid keeps its shard shape). An `open_datatree` or `open_groups`
 of more than one group makes one `OpenPlans` (`python/rustytree/_decode_plan.py`) and drops
@@ -761,8 +762,12 @@ it with the open:
 
 - `_RustyDataStore.get_variables` makes each variable's setup (its dtypes,
   decoded `_FillValue` and codec keys of `encoding`) once per signature, and
-  records the group's layout key: its variable names with their signatures,
-  and whether each one's values are in memory.
+  records the group's layout key: its variable names, each with the id of what
+  its decode depends on (`OpenPlans.decode_id`: dtype, dimension names,
+  attributes, and the names of the codec keys of `encoding`), and whether each
+  one's values are in memory. Groups that differ only in codecs, shard shape or
+  fill value have one layout: a replay takes those from the group's own
+  `encoding`.
 - `_node_to_dataset` resolves the group's decoding options as without plans
   (`_time_decoding`: default time decoding becomes
   `CFDatetimeCoder(infer_dtype="metadata")`, see *CF time decoding* in
@@ -906,6 +911,13 @@ replayed, an open took about 3 to 6 percent longer and held about 10 MB
 more transient memory than with plans off (measured in review, build not
 recorded; the open does not stop recording after a number of layouts that
 do not repeat).
+
+While the groups are decoded and the tree is built, Python's garbage collector
+is off (`_gc_pause.gc_paused`, #311): the build allocates only objects that stay
+alive, and on a tree of hundreds of groups the collections took about a quarter
+of the Python time. The walk before it runs with the collector on. Opens in
+several threads share one pause, and a collector the caller had turned off stays
+off.
 
 How much a plan saves is in the Python decode step of each replayed group;
 the pull request (#149) reports the measurements.

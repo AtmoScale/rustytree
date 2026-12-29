@@ -13,6 +13,19 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ### Changed
 
+- Tree opens (`xr.open_datatree`, `xr.open_groups`) spend less time in Python
+  ([#327], #311), with no change to the call or to the tree:
+  - Python's garbage collector is off while the tree is built, then back as it
+    was. The walk of the store before it runs with the collector on. An open
+    no longer gains much from a `gc.disable()` of your own around it.
+  - Groups that differ only in codecs, shard shape or fill value are decoded
+    once. A warning of xarray's CF decode is then issued once for all of them,
+    where it came once for each such setup.
+
+  On the full KLOT V2 store (254 groups, 5060 variables), opened from its
+  `s3://` URL with `lazy_indexes=True` and `create_default_indexes=False`, the
+  Python part went from 0.48 s to 0.29 s and the whole open from 1.05 s to
+  0.95 s (medians of 7 new processes, release build, a 4-CPU cloud machine).
 - Reviews: a pull request that changes `src/` or `python/rustytree/` gets one
   short review instead of the multi-agent process of several rounds, and the
   others get none ([#325]). The new check `review line` fails while such a pull
@@ -3745,3 +3758,4 @@ below.
 [#320]: https://github.com/AtmoScale/rustytree/pull/320
 [#322]: https://github.com/AtmoScale/rustytree/pull/322
 [#325]: https://github.com/AtmoScale/rustytree/pull/325
+[#327]: https://github.com/AtmoScale/rustytree/pull/327

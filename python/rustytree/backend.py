@@ -55,6 +55,7 @@ from xarray.core.variable import Variable
 
 from rustytree._array import RustyBackendArray, cast_to_read_dtype
 from rustytree._decode_plan import OpenPlans, record, replay
+from rustytree._gc_pause import gc_paused
 from rustytree._index import (
     attach_lazy_indexes,
     lazy_indexed_coordinates,
@@ -1028,7 +1029,7 @@ class _RustyDataStore(AbstractDataStore):
             if cached is None:
                 setup = _VarSetup.of(handle, attrs, self._failed_codecs)
                 if sig is not None:
-                    setups[sig] = (len(setups), setup)
+                    setups[sig] = (self._plans.decode_id(sig, setup.codecs), setup)
             else:
                 setup = cached[1]
             if layout is not None:
@@ -1455,78 +1456,81 @@ class RustytreeBackendEntrypoint(BackendEntrypoint):
             ancestors=include_ancestor_coords,
         )
 
-        # `group_filter` results stay rooted at "/" — matched paths may
-        # span ancestors with no common non-root prefix; only a literal
-        # `group` subtree gets rerooted and the ancestor merge. (`group`
-        # and `group_filter` are mutually exclusive, so a truthy `group`
-        # already implies no filter — no need to re-test it here.)
-        is_literal_subtree = bool(group) and group != ROOT
-        merge_ancestors = include_ancestor_coords and is_literal_subtree
-        # Each ancestor's node (`_merge_ancestors` below), which the walk
-        # returned beside the subtree, by its absolute path. An ancestor the
-        # walk did not find is a `KeyError`, closest first, as its own open
-        # raised (`open_dataset`): on a plain store the walk raises first; an
-        # icechunk snapshot can hold a group without its parent. `PurePosixPath.parents` is
-        # closest-first.
-        ancestor_nodes: list[dict[str, Any]] = []
-        if merge_ancestors:
-            for ancestor in map(str, PurePosixPath(group).parents):
-                if ancestor not in tree:
-                    raise KeyError(f"rustytree.open_dataset: group {ancestor!r} not found in store")
-                ancestor_nodes.append(tree.pop(ancestor))
-        groups = _group_datasets(
-            tree,
-            mask_and_scale=mask_and_scale,
-            decode_times=decode_times,
-            concat_characters=concat_characters,
-            decode_coords=decode_coords,
-            drop_variables=drop_variables,
-            use_cftime=use_cftime,
-            decode_timedelta=decode_timedelta,
-            lazy_indexes=lazy_indexes,
-            failed_codecs=failed_codecs,
-            # The subtree root that takes the ancestor merge gets its lazy
-            # indexes after the merge (below).
-            unindexed=group if merge_ancestors else None,
-        )
-        if is_literal_subtree:
-            groups = _reroot(groups, group)
-        # Promote the ancestor groups' variables onto the new root
-        # (`_merge_ancestors`): their coordinates, as
-        # `dt_full[group].to_dataset(inherit="all_coords")` has them, and,
-        # unlike that view, their data variables too, except those that do
-        # not fit. `PurePosixPath.parents` is closest-first.
-        if merge_ancestors:
-            # The merge runs on un-indexed Datasets, as on a default open,
-            # so nothing is aligned and the subtree's own coordinates win.
-            # Merging Datasets that already carried a `LazyIndex` would
-            # outer-join a child's own copy of an ancestor's coordinate with
-            # the ancestor's. The walk pre-fetched the ancestors'
-            # coordinates as the subtree's (none with lazy indexes), and the
-            # merged root gets its lazy indexes after the merge.
-            ancestor_dses = [
-                _node_to_dataset(
-                    node,
-                    mask_and_scale=mask_and_scale,
-                    decode_times=decode_times,
-                    concat_characters=concat_characters,
-                    decode_coords=decode_coords,
-                    drop_variables=drop_variables,
-                    use_cftime=use_cftime,
-                    decode_timedelta=decode_timedelta,
-                    failed_codecs=failed_codecs,
-                )
-                for node in ancestor_nodes
-            ]
-            close = groups[ROOT]._close
-            groups[ROOT] = _merge_ancestors(groups[ROOT], ancestor_dses)
+        with gc_paused():
+            # `group_filter` results stay rooted at "/" — matched paths may
+            # span ancestors with no common non-root prefix; only a literal
+            # `group` subtree gets rerooted and the ancestor merge. (`group`
+            # and `group_filter` are mutually exclusive, so a truthy `group`
+            # already implies no filter — no need to re-test it here.)
+            is_literal_subtree = bool(group) and group != ROOT
+            merge_ancestors = include_ancestor_coords and is_literal_subtree
+            # Each ancestor's node (`_merge_ancestors` below), which the walk
+            # returned beside the subtree, by its absolute path. An ancestor the
+            # walk did not find is a `KeyError`, closest first, as its own open
+            # raised (`open_dataset`): on a plain store the walk raises first; an
+            # icechunk snapshot can hold a group without its parent. `PurePosixPath.parents` is
+            # closest-first.
+            ancestor_nodes: list[dict[str, Any]] = []
+            if merge_ancestors:
+                for ancestor in map(str, PurePosixPath(group).parents):
+                    if ancestor not in tree:
+                        raise KeyError(
+                            f"rustytree.open_dataset: group {ancestor!r} not found in store"
+                        )
+                    ancestor_nodes.append(tree.pop(ancestor))
+            groups = _group_datasets(
+                tree,
+                mask_and_scale=mask_and_scale,
+                decode_times=decode_times,
+                concat_characters=concat_characters,
+                decode_coords=decode_coords,
+                drop_variables=drop_variables,
+                use_cftime=use_cftime,
+                decode_timedelta=decode_timedelta,
+                lazy_indexes=lazy_indexes,
+                failed_codecs=failed_codecs,
+                # The subtree root that takes the ancestor merge gets its lazy
+                # indexes after the merge (below).
+                unindexed=group if merge_ancestors else None,
+            )
+            if is_literal_subtree:
+                groups = _reroot(groups, group)
+            # Promote the ancestor groups' variables onto the new root
+            # (`_merge_ancestors`): their coordinates, as
+            # `dt_full[group].to_dataset(inherit="all_coords")` has them, and,
+            # unlike that view, their data variables too, except those that do
+            # not fit. `PurePosixPath.parents` is closest-first.
+            if merge_ancestors:
+                # The merge runs on un-indexed Datasets, as on a default open,
+                # so nothing is aligned and the subtree's own coordinates win.
+                # Merging Datasets that already carried a `LazyIndex` would
+                # outer-join a child's own copy of an ancestor's coordinate with
+                # the ancestor's. The walk pre-fetched the ancestors'
+                # coordinates as the subtree's (none with lazy indexes), and the
+                # merged root gets its lazy indexes after the merge.
+                ancestor_dses = [
+                    _node_to_dataset(
+                        node,
+                        mask_and_scale=mask_and_scale,
+                        decode_times=decode_times,
+                        concat_characters=concat_characters,
+                        decode_coords=decode_coords,
+                        drop_variables=drop_variables,
+                        use_cftime=use_cftime,
+                        decode_timedelta=decode_timedelta,
+                        failed_codecs=failed_codecs,
+                    )
+                    for node in ancestor_nodes
+                ]
+                close = groups[ROOT]._close
+                groups[ROOT] = _merge_ancestors(groups[ROOT], ancestor_dses)
+                if lazy_indexes:
+                    groups[ROOT] = attach_lazy_indexes(groups[ROOT])
+                # Neither `merge` nor `assign_coords` keeps the closer (#182).
+                groups[ROOT].set_close(close)
             if lazy_indexes:
-                groups[ROOT] = attach_lazy_indexes(groups[ROOT])
-            # Neither `merge` nor `assign_coords` keeps the closer (#182).
-            groups[ROOT].set_close(close)
-        if lazy_indexes:
-            groups = _unindex_shadowed_coordinates(groups)
-        return _datatree_from_groups(groups)
+                groups = _unindex_shadowed_coordinates(groups)
+            return _datatree_from_groups(groups)
 
     def open_groups_as_dict(
         self,
@@ -1578,18 +1582,19 @@ class RustytreeBackendEntrypoint(BackendEntrypoint):
             consolidated=consolidated,
             lazy_indexes=lazy_indexes,
         )
-        groups = _group_datasets(
-            walk.tree,
-            mask_and_scale=mask_and_scale,
-            decode_times=decode_times,
-            concat_characters=concat_characters,
-            decode_coords=decode_coords,
-            drop_variables=walk.drop_variables,
-            use_cftime=use_cftime,
-            decode_timedelta=decode_timedelta,
-            lazy_indexes=lazy_indexes,
-            failed_codecs=walk.failed_codecs,
-        )
+        with gc_paused():
+            groups = _group_datasets(
+                walk.tree,
+                mask_and_scale=mask_and_scale,
+                decode_times=decode_times,
+                concat_characters=concat_characters,
+                decode_coords=decode_coords,
+                drop_variables=walk.drop_variables,
+                use_cftime=use_cftime,
+                decode_timedelta=decode_timedelta,
+                lazy_indexes=lazy_indexes,
+                failed_codecs=walk.failed_codecs,
+            )
         # `group` as passed, as in xarray's zarr backend: `""` gives absolute
         # keys, `"/"` relative ones. The keys are xarray's `"."` and `"b"`, not `_reroot`'s `"/"` and `"/b"`.
         if not group:
