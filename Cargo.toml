@@ -59,9 +59,12 @@ serde = { version = "1", features = ["derive"] }
 # is always compiled by zarrs; the other common compressors (gzip, blosc, zstd,
 # crc32c) come from zarrs's default features, which we keep enabled.
 #
+# `pcodec` enables `numcodecs.pcodec` (#335), the codec of Earthmover's public
+# ERA5 store. `src/pcodec.rs` registers it with one setting zarrs lacks.
+#
 # 0.23.15 at least: earlier versions panic on a shard index entry whose end
 # wraps `u64` (#210), which rustytree leaves zarrs to check.
-zarrs = { version = "0.23.15", features = ["async", "zlib"] }
+zarrs = { version = "0.23.15", features = ["async", "pcodec", "zlib"] }
 zarrs_storage = { version = "0.4", features = ["async"] }
 unsafe_cell_slice = "0.2.2" # zarrs's disjoint-view output buffer (#97); already in Cargo.lock via zarrs
 zarrs_object_store = { version = "0.7", features = ["fs", "aws"] }

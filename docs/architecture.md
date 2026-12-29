@@ -378,6 +378,7 @@ rustytree/
 │   ├── dtype_dispatch.rs     # for_each_supported_dtype! macro
 │   ├── error.rs              # RustytreeError (thiserror) + impl From → PyErr
 │   ├── fixed_scale_offset.rs # numcodecs.fixedscaleoffset, as numcodecs decodes it
+│   ├── pcodec.rs             # numcodecs.pcodec, with the settings numcodecs writes
 │   ├── scale_offset.rs       # scale_offset filter of Zarr v3, which zarrs lacks
 │   ├── transpose.rs          # transpose codec of fixed-size dtypes, decoded in tiles
 │   └── test_support.rs       # Helpers shared by the unit tests
@@ -1572,12 +1573,17 @@ store does.
   that was left out, and rustytree reads it from the converted value;
   zarr-python itself never leaves out such a chunk.
 
+  *`numcodecs.pcodec`* (#335). zarrs decodes it, with its cargo feature
+  `pcodec`. `src/pcodec.rs` is registered at import, like the codec above, and
+  only changes the `delta_spec` `no_op`, which numcodecs writes, to `none`, the
+  older name of the same setting and the only one zarrs 0.23.15 knows. Reads do
+  not use it.
+
   *`scale_offset`*. zarrs 0.23.15 does not have this filter of Zarr v3, so
   `src/scale_offset.rs` is registered in the same way. It decodes
   `stored / scale + offset` in the dtype of the array and, as zarr-python
   does, raises where an integer is not exact or out of range (`int64` wraps
-  around, as there). It also encodes
-  the fill value for what comes after it, so the array's own fill value, which
+  around, as there). It also encodes the fill value for what comes after it, so the array's own fill value, which
   `with_fill_value` gives to `fixedscaleoffset`, would be wrong behind it: in a
   chain with both, `fixedscaleoffset` takes what zarrs hands it. A sharded array
   with a `scale_offset` and two `fixedscaleoffset` raises on a read.

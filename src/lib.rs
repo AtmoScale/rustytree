@@ -31,6 +31,7 @@ mod icechunk_store;
 mod logging;
 mod node;
 mod node_location;
+mod pcodec;
 mod positions;
 // No direct callers: the `#[typetag::serde]` impls in this module register
 // themselves into `inventory` at link time so icechunk's `Session` deserializer
@@ -520,6 +521,7 @@ fn rustytree(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // when neither is set and never fails the import.
     logging::init_from_env();
     fixed_scale_offset::register();
+    pcodec::register();
     scale_offset::register();
     transpose::register();
     m.add("ICECHUNK_VERSION", ICECHUNK_VERSION)?;
