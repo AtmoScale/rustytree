@@ -19,6 +19,16 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ### Changed
 
+- After `import rustytree`, the first `engine="rustytree"` open of a process no
+  longer imports the engine plugins of other packages, such as those of
+  rioxarray, cfgrib and xradar ([#329], #290). With these three installed, a
+  first open of a small local store went from 0.61 s to 0.11 s, the import of
+  rustytree included (medians of 11 new processes, release build, a 4-CPU cloud
+  machine). Without the import, an open works as before. rustytree adds itself
+  to `BACKEND_ENTRYPOINTS`, a dict of xarray that is not public. Where xarray
+  lacks it or has changed it, nothing is added and opens work as before.
+  - A script that uses the `.rio` or `.xradar` accessor has to import rioxarray
+    or xradar itself. The open used to import them as a side effect.
 - Tree opens (`xr.open_datatree`, `xr.open_groups`) spend less time in Python
   ([#327], #311), with no change to the call or to the tree:
   - Python's garbage collector is off while the tree is built, then back as it
@@ -3784,3 +3794,4 @@ below.
 [#325]: https://github.com/AtmoScale/rustytree/pull/325
 [#327]: https://github.com/AtmoScale/rustytree/pull/327
 [#330]: https://github.com/AtmoScale/rustytree/pull/330
+[#329]: https://github.com/AtmoScale/rustytree/pull/329

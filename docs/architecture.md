@@ -657,7 +657,7 @@ repeats those steps itself (see *Decode plans* and *Lazy indexes*).
 Python: xr.open_datatree(filename_or_obj, engine="rustytree", ...)
         (or xr.open_groups(...): the same path up to step 7)
    │
-   ▼  (xarray plugin loader → entry point)
+   ▼  (xarray: its registry after `import rustytree`, else the entry point)
 RustytreeBackendEntrypoint.open_datatree           [python/rustytree/backend.py]
   (.open_groups_as_dict; both walk with _walk_groups, steps 1 to 6)
    │  • Globs come only through `group_filter=`; `group=` is literal
