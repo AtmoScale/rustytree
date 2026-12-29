@@ -150,7 +150,7 @@ Only a message that serde itself builds (`unknown variant`, `unknown field`, `in
 
 Examples of these names are `s3_requester_pays`, `static` or `PythonCredentialsFetcher`. The list is `KNOWN_TAGS` in `src/error.rs`. So a type name of a later icechunk that the list lacks is `<redacted>` too, and so is a field name.
 
-The guarantee covers what an error puts in quotes. An error that held a value from the session outside quotes would show it. None is known in icechunk 2.5.0 and the crates it decodes with.
+The guarantee covers what an error puts in quotes. An error that held a value from the session outside quotes would show it. None is known in icechunk 2.6.0 and the crates it decodes with.
 
 Versions that differ but whose sessions decode open with no warning.
 

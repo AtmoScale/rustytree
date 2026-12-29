@@ -116,14 +116,14 @@ PR also extends `KNOWN_TAGS` in `src/error.rs` with the serde tags the new
 release adds to the credentials and the storage of a session: they are the
 only values the error for an unreadable session shows, and every other one is
 `<redacted>`. The test
-`known_tags_are_those_the_linked_icechunk_expects_and_the_newer_ones` fails
+`known_tags_are_those_the_linked_icechunk_expects` fails
 until the list equals the tags of the types it probes (a tag the release
 drops leaves the list too); a new tagged type has to be probed there by hand.
 Add exact names only, never a pattern.
 
 Compare by hand `preload_manifests` in `src/icechunk_store.rs` with the new
 release's private `Repository::preload_manifests` (`src/repository.rs` of the
-crate), which it copies from icechunk 2.5.0, and `open_session` with the new
+crate), which it copies from icechunk 2.6.0, and `open_session` with the new
 `open` (`src/repository/builder.rs`) and `readonly_session`. Compare
 `read_repository` with the new `AssetManager::fetch_repo_info`
 (`src/asset_manager.rs`): both send one conditional request for `repo`. The Rust test

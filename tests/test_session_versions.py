@@ -124,18 +124,24 @@ def _open(session_bytes: bytes) -> None:
     xr.open_datatree(session_bytes, engine="rustytree")
 
 
-def _virtual_session_bytes(tmp_path: Path, credentials: Any) -> bytes:
-    """The bytes of a session with `credentials` for a virtual chunk container."""
-    prefix = "s3://bucket/"
+def _virtual_repository(
+    tmp_path: Path, prefix: str, store: Any, credentials: Any
+) -> icechunk.Repository:
+    """An empty repository with a virtual chunk container at `prefix`, opened
+    with `credentials` for it."""
     config = icechunk.RepositoryConfig.default()
-    config.set_virtual_chunk_container(
-        icechunk.VirtualChunkContainer(prefix, icechunk.s3_store(region="us-east-1"))
-    )
-    repo = icechunk.Repository.create(
+    config.set_virtual_chunk_container(icechunk.VirtualChunkContainer(prefix, store))
+    return icechunk.Repository.create(
         icechunk.local_filesystem_storage(str(tmp_path / "repo")),
         config=config,
         authorize_virtual_chunk_access=icechunk.containers_credentials({prefix: credentials}),
     )
+
+
+def _virtual_session_bytes(tmp_path: Path, credentials: Any) -> bytes:
+    """The bytes of a session with `credentials` for a virtual chunk container."""
+    store = icechunk.s3_store(region="us-east-1")
+    repo = _virtual_repository(tmp_path, "s3://bucket/", store, credentials)
     return repo.readonly_session("main")._session.as_bytes()
 
 
@@ -295,8 +301,8 @@ def test_a_value_holding_the_text_around_a_value_is_redacted(
 def test_a_known_tag_is_still_named(
     static_session: bytes, open_: Callable[[bytes], Any], tag: str
 ) -> None:
-    """Tags of icechunk 2.6 that this crate does not know, as requester-pays
-    credentials were (#258), and tags it knows, in another place."""
+    """Tags that icechunk knows, in a place where it expects others: as an
+    older crate rejects the tag of a newer icechunk (#258)."""
     renamed = static_session.replace(b"\xa6static", _msgpack_str(tag))
     with pytest.raises(ValueError) as excinfo:
         open_(renamed)
@@ -304,6 +310,56 @@ def test_a_known_tag_is_still_named(
     _assert_explained(excinfo.value)
     restored = pickle.loads(pickle.dumps(excinfo.value))
     assert str(restored) == str(excinfo.value)
+
+
+#: Per case: the tag in the session bytes, and what makes the container and its
+#: credentials (called in the test: they are keywords of icechunk 2.6).
+REQUESTER_PAYS = {
+    "s3-static": (
+        "s3_requester_pays",
+        "s3://bucket/",
+        lambda: icechunk.s3_store(region="us-east-1", requester_pays=True),
+        lambda: icechunk.s3_credentials(
+            access_key_id="a", secret_access_key="b", requester_pays=True
+        ),
+    ),
+    "s3-refreshable": (
+        "s3_requester_pays",
+        "s3://bucket/",
+        lambda: icechunk.s3_store(region="us-east-1", requester_pays=True),
+        lambda: icechunk.s3_credentials(get_credentials=_static_credentials, requester_pays=True),
+    ),
+    "gcs": (
+        "gcs_requester_pays",
+        "gs://bucket/",
+        lambda: icechunk.gcs_store(requester_pays=True),
+        lambda: icechunk.gcs_credentials(bearer_token="a", billing_project="project"),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", REQUESTER_PAYS)
+def test_a_session_with_requester_pays_credentials_opens(tmp_path: Path, case: str) -> None:
+    """rustytree 0.9.0, with the crate of icechunk 2.5, could not read these
+    sessions: "unknown variant `s3_requester_pays`" (#258). The array read here
+    is not virtual, so no request goes to the bucket."""
+    tag, prefix, store, credentials = REQUESTER_PAYS[case]
+    repo = _virtual_repository(tmp_path, prefix, store(), credentials())
+    writer = repo.writable_session("main")
+    written = xr.Dataset({"v": ("x", np.arange(4.0))})
+    written.to_zarr(writer.store, zarr_format=3, consolidated=False)
+    writer.commit("data")
+    session = repo.readonly_session("main")
+    assert _msgpack_str(tag) in session._session.as_bytes()
+
+    tree = xr.open_datatree(session.store, engine="rustytree")
+    xr.testing.assert_identical(tree["v"].load(), written["v"])
+
+    # As on a Dask worker: the handle opens the session again from its bytes.
+    lazy = xr.open_datatree(session.store, engine="rustytree")["v"].variable
+    state = pickle.dumps(lazy)
+    rustytree.clear_session_cache()
+    np.testing.assert_array_equal(pickle.loads(state).values, written["v"].values)
 
 
 def test_the_fetcher_tag_is_still_named_where_a_pickled_array_is_reopened(

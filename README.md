@@ -19,9 +19,9 @@ lists every change.
 ## Install
 
 ```bash
-pip install rustytree-xarray "icechunk>=2.5,<2.6"
+pip install rustytree-xarray "icechunk>=2.6,<2.7"
 # or, in a uv project (into an existing environment: uv pip install)
-uv add rustytree-xarray "icechunk>=2.5,<2.6"
+uv add rustytree-xarray "icechunk>=2.6,<2.7"
 ```
 
 If you do not use Icechunk, `pip install rustytree-xarray` is enough. The
@@ -85,7 +85,7 @@ Use `engine="zarr"` for:
 - Zarr v2 stores.
 - Plain Zarr stores on `gs://`, `az://` or `https://`. Icechunk repositories
   on other clouds do work with rustytree, through `session.store`.
-- Icechunk versions other than 2.5.
+- Icechunk versions other than 2.6.
 - [Data types](https://rustytree.readthedocs.io/en/latest/getting-started.html#data-types)
   other than bool, integers, `float32`, `float64` and strings. CF times stored
   as numbers do work.
@@ -113,7 +113,7 @@ rustytree does not write. To write, use xarray's `to_zarr` or Icechunk.
 | Python | 3.12, 3.13, 3.14 |
 | xarray | 2026.12.0 or newer |
 | Zarr format | v3 |
-| Icechunk | 2.5 (`icechunk>=2.5,<2.6`) |
+| Icechunk | 2.6 (`icechunk>=2.6,<2.7`) |
 | Wheels | Linux x86_64 and aarch64 (glibc), macOS arm64 |
 
 There are no wheels for Windows, Intel Macs or musl Linux. There, `pip` builds
