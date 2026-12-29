@@ -36,6 +36,11 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   others get none ([#325]). The new check `review line` fails while such a pull
   request has no line in its description that says how it was reviewed.
   `tools/review/` and its tests are removed. No behavior change.
+- The demo notebook `notebooks/klot_demo.ipynb` is rewritten ([#NEW], #247). It
+  no longer opens the full tree with `chunks={}`, which takes several GB of
+  memory. It times the same open with both engines, checks that the two trees
+  are the same, and shows `lazy_indexes=True`, `group_filter=` and a plot of one
+  scan. Its first code cell names the packages to install. No behavior change.
 
 ## [0.9.0] - 2026-12-28
 
@@ -3764,3 +3769,4 @@ below.
 [#322]: https://github.com/AtmoScale/rustytree/pull/322
 [#325]: https://github.com/AtmoScale/rustytree/pull/325
 [#327]: https://github.com/AtmoScale/rustytree/pull/327
+[#NEW]: https://github.com/AtmoScale/rustytree/pull/NEW
