@@ -11,6 +11,19 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-29
+
+A minor release: rustytree now reads GRIB and pcodec chunks, opens large
+trees faster and links Icechunk 2.6. Two changes can affect existing code;
+each is described in full in its entry below:
+
+- After `import rustytree`, an open no longer imports the engine plugins of
+  other packages. A script that uses the `.rio` or `.xradar` accessor has to
+  import rioxarray or xradar itself ([#329]).
+- With Python icechunk 2.5, virtual chunks in a container declared with
+  `requester_pays=True` can no longer be read with plain credentials. They
+  need Python icechunk 2.6 and requester-pays credentials ([#330]).
+
 ### Added
 
 - The extra `icechunk` ([#330], #259): `pip install "rustytree-xarray[icechunk]"`
@@ -3622,7 +3635,8 @@ below.
   intentionally not normalized — relative-vs-absolute glob
   semantics differ in `PurePosixPath.match`.
 
-[Unreleased]: https://github.com/AtmoScale/rustytree/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/AtmoScale/rustytree/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/AtmoScale/rustytree/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/AtmoScale/rustytree/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/AtmoScale/rustytree/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/AtmoScale/rustytree/compare/v0.6.0...v0.7.0

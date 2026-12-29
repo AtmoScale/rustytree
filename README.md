@@ -130,7 +130,7 @@ platforms.
   [a short introduction](https://github.com/AtmoScale/rustytree/blob/main/docs/demos/demo.ipynb)
   with a CT scan,
   [the ERA5 climate record](https://github.com/AtmoScale/rustytree/blob/main/docs/demos/demo_era5.ipynb)
-  (needs a version newer than 0.9.0), and
+  (needs 0.10.0 or newer), and
   [the radar archive](https://github.com/AtmoScale/rustytree/blob/main/docs/demos/demo_radar.ipynb)
   opened with both engines.
 - [Contributing](https://rustytree.readthedocs.io/en/latest/contributing.html):

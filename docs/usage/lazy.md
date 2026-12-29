@@ -446,7 +446,7 @@ keywords (see [Lazy indexes](#lazy-indexes-lazy_indexestrue)):
 | `lazy_indexes=True` | 1.48 s (1.25 to 1.88) | 0.29 s | 0.37 s |
 | `lazy_indexes=True, create_default_indexes=False` | 1.35 s (1.29 to 1.74) | 0.17 s | 0.22 s |
 
-These times were taken before 0.9.0 was released. After 0.9.0, `lazy_indexes=True` alone skips the
+These times were taken before 0.9.0 was released. From 0.10.0 on, `lazy_indexes=True` alone skips the
 same work ([above](#leave-create_default_indexes-at-its-default)).
 
 There, `create_default_indexes=False` saved 0.13 s on KLOT and 0.15 s on the local store. The
