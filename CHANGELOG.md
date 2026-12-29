@@ -16,6 +16,10 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 - The extra `icechunk` ([#330], #259): `pip install "rustytree-xarray[icechunk]"`
   installs a Python icechunk that this rustytree supports. icechunk stays
   optional. CI now also runs the tests on the oldest version of that range.
+- Arrays compressed with `numcodecs.pcodec` now open and read ([#336], #335).
+  Earthmover's public ERA5 store, a nested Icechunk repository, uses this codec.
+  An open of it failed with `codec numcodecs.pcodec is not supported`. No extra
+  package is needed to read them.
 
 ### Changed
 
@@ -3811,3 +3815,4 @@ below.
 [#330]: https://github.com/AtmoScale/rustytree/pull/330
 [#331]: https://github.com/AtmoScale/rustytree/pull/331
 [#334]: https://github.com/AtmoScale/rustytree/pull/334
+[#336]: https://github.com/AtmoScale/rustytree/pull/336

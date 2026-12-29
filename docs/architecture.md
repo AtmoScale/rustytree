@@ -378,6 +378,7 @@ rustytree/
 │   ├── dtype_dispatch.rs     # for_each_supported_dtype! macro
 │   ├── error.rs              # RustytreeError (thiserror) + impl From → PyErr
 │   ├── fixed_scale_offset.rs # numcodecs.fixedscaleoffset, as numcodecs decodes it
+│   ├── pcodec.rs             # numcodecs.pcodec, with the settings numcodecs writes
 │   ├── transpose.rs          # transpose codec of fixed-size dtypes, decoded in tiles
 │   └── test_support.rs       # Helpers shared by the unit tests
 ├── python/rustytree/         # Python package
@@ -1570,6 +1571,12 @@ store does.
   signed one (NaN, or 300 for `int8`) zarr-python fails to read an inner chunk
   that was left out, and rustytree reads it from the converted value;
   zarr-python itself never leaves out such a chunk.
+
+  *`numcodecs.pcodec`* (#335). zarrs decodes it, with its cargo feature
+  `pcodec`. `src/pcodec.rs` is registered at import, like the codec above, and
+  only changes the `delta_spec` `no_op`, which numcodecs writes, to `none`, the
+  older name of the same setting and the only one zarrs 0.23.15 knows. Reads do
+  not use it.
 
   *`transpose`* (#288). `src/transpose.rs` is registered in the same way and
   replaces zarrs's decode of a fixed-size dtype. zarrs 0.23.15 copies a chunk
