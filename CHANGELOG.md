@@ -13,7 +13,7 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ### Added
 
-- The extra `icechunk` ([#NNN], #259): `pip install "rustytree-xarray[icechunk]"`
+- The extra `icechunk` ([#330], #259): `pip install "rustytree-xarray[icechunk]"`
   installs a Python icechunk that this rustytree supports. icechunk stays
   optional. CI now also runs the tests on the oldest version of that range.
 
@@ -37,7 +37,7 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   `s3://` URL with `lazy_indexes=True` and nothing else for speed, the Python
   part went from 0.67 s to 0.30 s and the whole open from 1.24 s to 0.91 s
   (medians of 9 new processes, release build, a 4-CPU cloud machine).
-- rustytree links Icechunk 2.6 ([#NNN], #258): `icechunk` goes from 2.5.0 to
+- rustytree links Icechunk 2.6 ([#330], #258): `icechunk` goes from 2.5.0 to
   2.6.0 and `zarrs_icechunk` from 0.8 to 0.9. A session with requester-pays
   credentials for its virtual chunks now opens
   (`icechunk.s3_credentials(..., requester_pays=True)` or
@@ -3783,4 +3783,4 @@ below.
 [#322]: https://github.com/AtmoScale/rustytree/pull/322
 [#325]: https://github.com/AtmoScale/rustytree/pull/325
 [#327]: https://github.com/AtmoScale/rustytree/pull/327
-[#NNN]: https://github.com/AtmoScale/rustytree/pull/NNN
+[#330]: https://github.com/AtmoScale/rustytree/pull/330
