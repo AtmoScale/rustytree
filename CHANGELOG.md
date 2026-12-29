@@ -36,6 +36,9 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   others get none ([#325]). The new check `review line` fails while such a pull
   request has no line in its description that says how it was reviewed.
   `tools/review/` and its tests are removed. No behavior change.
+- The release workflow no longer installs a `stable` Rust compiler before it
+  builds the wheels ([#328], #265). No wheel used it: `maturin-action` installs
+  the version pinned in `rust-toolchain.toml`. No behavior change.
 
 ## [0.9.0] - 2026-12-28
 
@@ -3764,3 +3767,4 @@ below.
 [#322]: https://github.com/AtmoScale/rustytree/pull/322
 [#325]: https://github.com/AtmoScale/rustytree/pull/325
 [#327]: https://github.com/AtmoScale/rustytree/pull/327
+[#328]: https://github.com/AtmoScale/rustytree/pull/328
