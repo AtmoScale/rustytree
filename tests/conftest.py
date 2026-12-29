@@ -13,6 +13,7 @@ import hashlib
 import os
 import pickle
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -456,11 +457,20 @@ class S3Stub(ThreadingHTTPServer):
         self.not_modified: list[str] = []
         #: The client's port, one per connection, of each object request.
         self.ports: list[int] = []
+        #: The client's port of every connection accepted, with or without a
+        #: request. The client can open one that it does not need at once,
+        #: when another gets free first, and keep it for a later request.
+        self.connected: list[int] = []
         #: Client ports whose requests get no answer, and no closed
         #: connection either, until the server stops: a connection that died
         #: without a word.
         self.silent_ports: set[int] = set()
         self.stopping = threading.Event()
+
+    def get_request(self) -> tuple[socket.socket, tuple[str, int]]:
+        connection, address = super().get_request()
+        self.connected.append(address[1])
+        return connection, address
 
     def put_tree(self, directory: Path, prefix: str) -> None:
         """Upload every file under `directory` with its relative path as the

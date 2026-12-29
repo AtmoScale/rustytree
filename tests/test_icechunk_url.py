@@ -355,7 +355,7 @@ def test_repeat_open_only_asks_whether_the_repository_changed(s3: S3Stub, repo: 
     first, sent = _sent_by(s3, lambda: _open(s3))
     assert sent[:2] == ["repo", f"snapshots/{repo.main}"]
     assert len(sent) == 6  # and the four coordinate manifests
-    ports = set(s3.ports)
+    ports = set(s3.connected)
     s3.ports.clear()
     for _ in range(2):
         again, sent = _sent_by(s3, lambda: _open(s3))
@@ -477,7 +477,7 @@ def test_repeat_open_survives_a_dead_connection(s3: S3Stub, repo: Repo) -> None:
     seconds rather than icechunk's 10 minutes, and that client is kept."""
     _open(s3)
     _preloaded(s3, 4)
-    s3.silent_ports = set(s3.ports)
+    s3.silent_ports = set(s3.connected)
     s3.ports.clear()
     start = time.monotonic()
     tree = _open(s3)
@@ -527,7 +527,7 @@ def test_a_kept_repository_keeps_at_most_eight_snapshots(s3: S3Stub, repo: Repo)
     for i in range(1, 8):
         assert sent_at(i) == ["repo (304)", f"snapshots/{ids[i]}"]
     assert sent_at(0) == ["repo (304)"]
-    ports = set(s3.ports)
+    ports = set(s3.connected)
     s3.ports.clear()
     assert sent_at(8) == ["repo (304)", f"snapshots/{ids[8]}"]
     assert ports & set(s3.ports)

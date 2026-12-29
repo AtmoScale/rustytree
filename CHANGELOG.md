@@ -105,6 +105,12 @@ each is described in full in its entry below:
   builds the wheels ([#328], #265). No wheel used it: `maturin-action` installs
   the version pinned in `rust-toolchain.toml`. No behavior change.
 
+### Fixed
+
+- Two tests of repeat opens on `s3://` no longer fail now and then ([#338]).
+  They took a connection that the client had opened and not used yet for a new
+  one. No behavior change.
+
 ## [0.9.0] - 2026-12-28
 
 A minor release. These changes can affect existing code; each is described
@@ -3840,3 +3846,4 @@ below.
 [#334]: https://github.com/AtmoScale/rustytree/pull/334
 [#336]: https://github.com/AtmoScale/rustytree/pull/336
 [#337]: https://github.com/AtmoScale/rustytree/pull/337
+[#338]: https://github.com/AtmoScale/rustytree/pull/338
