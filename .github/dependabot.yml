@@ -16,10 +16,8 @@
 #
 # Every action in .github/workflows/* is pinned to a full commit SHA with its
 # tag in a comment (`@<sha> # v7.0.1`); the `github-actions` entry below
-# updates both. dtolnay/rust-toolchain has one tag, `v1`, which moves with its
-# master branch, so its comment stays `# v1` and only the SHA changes. That
-# SHA pins the action, not the compiler: the Rust toolchain is pinned in
-# rust-toolchain.toml and updated by the `rust-toolchain` entry below.
+# updates both. The Rust compiler is pinned in rust-toolchain.toml and updated
+# by the `rust-toolchain` entry below.
 version: 2
 
 updates:
