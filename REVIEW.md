@@ -61,7 +61,7 @@ Write it only after the review was done. The check sees the line, not the review
 - An open starts reading values it did not read before (an eager pre-fetch outside its caps, a `dask` import on a default open).
 
 **Wire formats and interop (`src/store.rs`, `src/icechunk_store.rs`, `src/py_credentials.rs`, `src/lib.rs`)**: *a session or a pickle stops loading.*
-- The msgpack `Session` bytes stop round-tripping between icechunk-python and the Rust `icechunk` crate: the exact pin in `Cargo.toml` and the minor pin in `pyproject.toml` move apart.
+- The msgpack `Session` bytes stop round-tripping between icechunk-python and the Rust `icechunk` crate: the exact pin in `Cargo.toml` and the range of the `icechunk` extra in `pyproject.toml` move apart.
 - The `typetag` pin no longer equals the version icechunk links, which splits the `inventory` registry the credential shim registers `PythonCredentialsFetcher` in.
 - The pickle state of an array handle (`__reduce__`, `ReopenSpec`) changes shape, so a pickle from the previous release, or one sent to a `dask.distributed` worker, fails to load or reopens a different store.
 - The session cache returns a session for different bytes, or keeps one past `clear_session_cache()` or `RUSTYTREE_NO_SESSION_CACHE`.

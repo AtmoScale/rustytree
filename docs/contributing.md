@@ -110,9 +110,11 @@ process or not).
 
 ## Bumping icechunk
 
-The icechunk crate, `typetag` and the Python `icechunk` minor are bumped by
-hand and together; the header of `.github/dependabot.yml` says why. The same
-PR also extends `KNOWN_TAGS` in `src/error.rs` with the serde tags the new
+The icechunk crate, `typetag` and the range of the Python `icechunk` are bumped
+by hand and together; the header of `.github/dependabot.yml` says why. The
+range is the `icechunk` extra in `pyproject.toml`: the minor of the crate and
+the one before it. The CI job `pytest with the oldest icechunk` runs the suite
+on its lowest version, the other jobs on the newest. The same PR also extends `KNOWN_TAGS` in `src/error.rs` with the serde tags the new
 release adds to the credentials and the storage of a session: they are the
 only values the error for an unreadable session shows, and every other one is
 `<redacted>`. The test

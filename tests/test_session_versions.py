@@ -177,6 +177,18 @@ def test_icechunk_version_is_the_locked_crate() -> None:
     assert locked == [ICECHUNK_VERSION]
 
 
+def test_the_icechunk_extra_goes_with_the_crate_and_ci() -> None:
+    """The extra is the crate's minor and the one before it, and CI runs the
+    suite on the lowest version of it."""
+    root = Path(__file__).parents[1]
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text())
+    major, minor = map(int, ICECHUNK_VERSION.split(".")[:2])
+    lowest = f"{major}.{minor - 1}"
+    extra = pyproject["project"]["optional-dependencies"]["icechunk"]
+    assert extra == [f"icechunk>={lowest},<{major}.{minor + 1}"]
+    assert f'"icechunk=={lowest}.0"' in (root / ".github/workflows/ci.yml").read_text()
+
+
 @pytest.mark.parametrize("open_", [xr.open_datatree, xr.open_dataset, xr.open_groups])
 @pytest.mark.parametrize(
     "damage",
@@ -338,6 +350,9 @@ REQUESTER_PAYS = {
 }
 
 
+@pytest.mark.skipif(
+    INSTALLED.startswith("2.5."), reason="requester-pays credentials are new in icechunk 2.6"
+)
 @pytest.mark.parametrize("case", REQUESTER_PAYS)
 def test_a_session_with_requester_pays_credentials_opens(tmp_path: Path, case: str) -> None:
     """rustytree 0.9.0, with the crate of icechunk 2.5, could not read these

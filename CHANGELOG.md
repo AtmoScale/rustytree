@@ -11,6 +11,12 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ## [Unreleased]
 
+### Added
+
+- The extra `icechunk` ([#NNN], #259): `pip install "rustytree-xarray[icechunk]"`
+  installs a Python icechunk that this rustytree supports. icechunk stays
+  optional. CI now also runs the tests on the oldest version of that range.
+
 ### Changed
 
 - Tree opens (`xr.open_datatree`, `xr.open_groups`) spend less time in Python
@@ -31,19 +37,19 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   `s3://` URL with `lazy_indexes=True` and nothing else for speed, the Python
   part went from 0.67 s to 0.30 s and the whole open from 1.24 s to 0.91 s
   (medians of 9 new processes, release build, a 4-CPU cloud machine).
-- rustytree links Icechunk 2.6 ([#326], #258): `icechunk` goes from 2.5.0 to
+- rustytree links Icechunk 2.6 ([#NNN], #258): `icechunk` goes from 2.5.0 to
   2.6.0 and `zarrs_icechunk` from 0.8 to 0.9. A session with requester-pays
   credentials for its virtual chunks now opens
   (`icechunk.s3_credentials(..., requester_pays=True)` or
   `icechunk.gcs_credentials(..., billing_project=...)`). It failed with
   ``unknown variant `s3_requester_pays` `` (or `gcs_requester_pays`).
-  - The supported Python package is now `icechunk>=2.6,<2.7`: upgrade it
-    together with rustytree. Sessions of Python icechunk 2.5 still open in
-    our tests, but that is not supported. One read of theirs stops working: a
-    virtual chunk container declared with `requester_pays=True` and read
-    with plain credentials, which 2.5 has no way to replace, now fails with
-    an error that names the credentials to use. Python icechunk 2.6 refuses
-    that mix itself, when it opens the repository.
+  - The supported Python package is now `icechunk>=2.5,<2.7`: 2.6 is new, and
+    2.5 still works, with no need to upgrade it.
+  - One read with Python icechunk 2.5 stops working: virtual chunks in a
+    container declared with `requester_pays=True`, which 2.5 can only read with
+    plain credentials. It now fails with an error that names the credentials
+    to use; they need Python icechunk 2.6. Python icechunk 2.6 refuses that
+    mix itself, when it opens the repository.
 - Reviews: a pull request that changes `src/` or `python/rustytree/` gets one
   short review instead of the multi-agent process of several rounds, and the
   others get none ([#325]). The new check `review line` fails while such a pull
@@ -3776,5 +3782,5 @@ below.
 [#320]: https://github.com/AtmoScale/rustytree/pull/320
 [#322]: https://github.com/AtmoScale/rustytree/pull/322
 [#325]: https://github.com/AtmoScale/rustytree/pull/325
-[#326]: https://github.com/AtmoScale/rustytree/pull/326
 [#327]: https://github.com/AtmoScale/rustytree/pull/327
+[#NNN]: https://github.com/AtmoScale/rustytree/pull/NNN

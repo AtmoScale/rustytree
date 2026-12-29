@@ -176,3 +176,34 @@ jobs:
           fi
           .venv/bin/pytest tests/test_time_decoding.py tests/test_lazy_index.py \
             tests/test_decode_plan.py -v -n logical
+
+  # The jobs above install the newest Python icechunk that the `icechunk`
+  # extra in pyproject.toml allows. This one runs the whole suite on the oldest
+  # one, since the session bytes are icechunk's own format and can change
+  # between versions. It is not a required check. The one-entry matrix is for
+  # the shared steps, as in the job above.
+  python-oldest-icechunk:
+    name: pytest with the oldest icechunk (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.12"]
+    steps:
+      - *checkout
+      - *install-rust
+      - *setup-python
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Restore the 3.12 python cell's cache, save none (see above).
+          shared-key: py-${{ steps.python.outputs.python-version }}
+          save-if: false
+      - *setup-uv
+      - *venv
+      - *dev-extras
+      - *maturin-develop
+      # The lower bound of the extra. `tests/test_session_versions.py` fails
+      # when the two differ.
+      - name: Install the oldest icechunk
+        run: uv pip install --python .venv/bin/python "icechunk==2.5.0"
+      - name: pytest
+        run: .venv/bin/pytest tests/ -v -n logical

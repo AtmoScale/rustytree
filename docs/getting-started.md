@@ -36,7 +36,7 @@ too:
 :sync: pip
 
 ```bash
-pip install rustytree-xarray "icechunk>=2.6,<2.7"
+pip install "rustytree-xarray[icechunk]"
 ```
 :::
 
@@ -44,8 +44,8 @@ pip install rustytree-xarray "icechunk>=2.6,<2.7"
 :sync: uv
 
 ```bash
-uv add rustytree-xarray "icechunk>=2.6,<2.7"          # in a uv project
-uv pip install rustytree-xarray "icechunk>=2.6,<2.7"  # into an existing environment
+uv add "rustytree-xarray[icechunk]"          # in a uv project
+uv pip install "rustytree-xarray[icechunk]"  # into an existing environment
 ```
 :::
 ::::
