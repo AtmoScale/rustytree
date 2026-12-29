@@ -31,7 +31,7 @@ notebook imports; they are not in the `dev` extra:
 
 ```bash
 uv pip install jupyterlab xradar cmweather matplotlib
-.venv/bin/jupyter lab notebooks/klot_demo.ipynb
+.venv/bin/jupyter lab notebooks/demo.ipynb
 ```
 
 Neither needs AWS credentials: the notebook reads the public KLOT store

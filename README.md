@@ -126,7 +126,7 @@ platforms.
   inputs, groups, lazy reads, Dask, errors.
 - [Architecture](https://rustytree.readthedocs.io/en/latest/architecture.html):
   how it works inside.
-- [Demo notebook](https://github.com/AtmoScale/rustytree/blob/main/notebooks/klot_demo.ipynb):
+- [Demo notebook](https://github.com/AtmoScale/rustytree/blob/main/notebooks/demo.ipynb):
   a CT scan in four resolutions, and the radar archive opened with both engines.
 - [Contributing](https://rustytree.readthedocs.io/en/latest/contributing.html):
   build from source, run the tests, open a pull request.

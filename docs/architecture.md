@@ -389,7 +389,7 @@ rustytree/
 │   ├── _index.py             # LazyIndex (lazy_indexes=True) and to_pandas_indexes
 │   └── _array.py             # RustyBackendArray (xarray BackendArray adapter)
 ├── tests/
-└── notebooks/                # KLOT demo + future tutorials
+└── notebooks/                # demo notebook
 ```
 
 The Python decode path is inline in `backend.py` via the
