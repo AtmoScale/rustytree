@@ -94,6 +94,16 @@ def test_large_integers(tmp_path: Path, dtype: str) -> None:
     _check(tmp_path, values, ScaleOffset(offset=2**62 + 1), fill_value=2**62 + 1)
 
 
+@pytest.mark.parametrize("layout", _LAYOUTS)
+@pytest.mark.parametrize("config", [{"offset": 1000}, {"offset": 1, "scale": -1}])
+def test_int64_wraps_around(tmp_path: Path, config: dict, layout: str) -> None:
+    """The lowest value stands for missing data: zarr-python wraps it around on
+    write and back on read."""
+    values, lowest = np.arange(80), np.iinfo("int64").min
+    values[::5] = lowest
+    _check(tmp_path, values, ScaleOffset(**config), layout=layout, fill_value=lowest)
+
+
 def test_no_settings(tmp_path: Path) -> None:
     _check(tmp_path, np.arange(80.0), ScaleOffset())
 
@@ -103,6 +113,9 @@ def test_no_settings(tmp_path: Path) -> None:
     [
         ("float64", {"offset": "0.1", "scale": "0x3fd3333333333333"}),
         ("float32", {"offset": "0x3dcccccd"}),
+        # The digits give the width of the float, not the dtype.
+        ("float64", {"offset": "0x3dcccccd", "scale": "0x4200"}),
+        ("float32", {"offset": "0x3c00", "scale": "0x3fd3333333333333"}),
         ("int64", {"offset": "9007199254740993"}),
         ("int16", {"offset": 2.0}),
     ],

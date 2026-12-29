@@ -3453,6 +3453,7 @@ dependencies = [
  "chrono",
  "futures",
  "gribberish",
+ "half",
  "icechunk",
  "numpy",
  "pyo3",

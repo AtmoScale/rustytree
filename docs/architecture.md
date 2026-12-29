@@ -1575,7 +1575,8 @@ store does.
   *`scale_offset`*. zarrs 0.23.15 does not have this filter of Zarr v3, so
   `src/scale_offset.rs` is registered in the same way. It decodes
   `stored / scale + offset` in the dtype of the array and, as zarr-python
-  does, raises where an integer is not exact or out of range. It also encodes
+  does, raises where an integer is not exact or out of range (`int64` wraps
+  around, as there). It also encodes
   the fill value for what comes after it, so the array's own fill value, which
   `with_fill_value` gives to `fixedscaleoffset`, would be wrong behind it: in a
   chain with both, `fixedscaleoffset` takes what zarrs hands it. A sharded array
@@ -1586,7 +1587,8 @@ store does.
   `src/lib.rs`). It is not optional: zarrs makes the codecs of every array when
   a group is opened, so without it one GRIB array fails the whole open, and a
   codec of a Python package cannot be handed to zarrs. It decodes a chunk whole,
-  on one thread.
+  on one thread. An array of an integer dtype, which zarr-python casts to, opens
+  and raises on a read.
 
   *`transpose`* (#288). `src/transpose.rs` is registered in the same way and
   replaces zarrs's decode of a fixed-size dtype. zarrs 0.23.15 copies a chunk

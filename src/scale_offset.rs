@@ -3,7 +3,8 @@
 //! An element is stored as `(x - offset) * scale` and decoded as
 //! `stored / scale + offset`, in the array's own dtype: the filter keeps it.
 //! `float16` is left out, as rustytree reads none. An integer that does not come out exactly, or that the dtype cannot hold,
-//! is an error, as the specification asks and zarr-python does.
+//! is an error, as the specification asks and zarr-python does; `int64` wraps
+//! around instead, as it does there.
 //!
 //! Read only: rustytree writes no store.
 //!
@@ -13,6 +14,7 @@ use std::borrow::Cow;
 use std::num::NonZeroU64;
 use std::sync::{Arc, Once};
 
+use half::f16;
 use serde_json::Value;
 use zarrs::array::codec::api::{
     ArrayBytes, ArrayCodecTraits, ArrayToArrayCodecTraits, Codec, CodecError, CodecMetadataOptions,
@@ -98,19 +100,29 @@ trait Element: Copy + Default + PartialEq {
     fn decode(bytes: &mut [u8], offset: Self, scale: Self) -> bool;
 }
 
+/// A number, or a string of one. Hexadecimal digits are the bits of a float
+/// whose width is theirs, whatever the dtype of the array, as in zarr-python.
+fn float_from_json(value: &Value) -> Option<f64> {
+    let Some(string) = value.as_str() else {
+        return value.as_f64();
+    };
+    let Some(digits) = string.strip_prefix("0x") else {
+        return string.trim().parse().ok();
+    };
+    match digits.len() {
+        4 => Some(f16::from_bits(u16::from_str_radix(digits, 16).ok()?).into()),
+        8 => Some(f32::from_bits(u32::from_str_radix(digits, 16).ok()?).into()),
+        16 => Some(f64::from_bits(u64::from_str_radix(digits, 16).ok()?)),
+        _ => None,
+    }
+}
+
 /// Each step is rounded to the type, as in `NumPy`.
 macro_rules! float {
-    ($type:ty, $bits:ty, $from_f64:expr) => {
+    ($type:ty, $from_f64:expr) => {
         impl Element for $type {
             fn from_json(value: &Value) -> Option<Self> {
-                let Some(string) = value.as_str() else {
-                    return value.as_f64().map($from_f64);
-                };
-                match string.strip_prefix("0x") {
-                    // The bits, as Zarr v3 writes a NaN with a payload.
-                    Some(bits) => <$bits>::from_str_radix(bits, 16).ok().map(Self::from_bits),
-                    None => string.trim().parse().ok().map($from_f64),
-                }
+                float_from_json(value).map($from_f64)
             }
 
             fn encode_fill_value(fill_value: &mut [u8], offset: Self, scale: Self) {
@@ -132,13 +144,15 @@ macro_rules! float {
 const fn to_f32(x: f64) -> f32 {
     x as f32
 }
-float!(f64, u64, |x: f64| x);
-float!(f32, u32, to_f32);
+float!(f64, |x: f64| x);
+float!(f32, to_f32);
 
-/// Computed in `$wide`, which holds every value of a decode. The product of an
-/// encode can pass even an `i128`, so it is checked.
+/// Computed in `$wide`, as zarr-python does. That holds every value of a
+/// decode, but for `int64`: there the arithmetic wraps around, in the encode
+/// and back in the decode, so that a value such as the lowest `int64`, for
+/// missing data, reads as it was written.
 macro_rules! integer {
-    ($wide:ty: $($type:ty),*) => {$(
+    ($wide:ty, $mul:expr; $($type:ty),*) => {$(
         impl Element for $type {
             fn from_json(value: &Value) -> Option<Self> {
                 let integer: i128 = match value {
@@ -162,8 +176,7 @@ macro_rules! integer {
             fn encode_fill_value(fill_value: &mut [u8], offset: Self, scale: Self) {
                 let (wide_offset, wide_scale) = (<$wide>::from(offset), <$wide>::from(scale));
                 for bytes in fill_value.as_chunks_mut().0 {
-                    let encoded = (<$wide>::from(Self::from_ne_bytes(*bytes)) - wide_offset)
-                        .checked_mul(wide_scale)
+                    let encoded = $mul(<$wide>::from(Self::from_ne_bytes(*bytes)).wrapping_sub(wide_offset), wide_scale)
                         .and_then(|x| Self::try_from(x).ok())
                         .or_else(|| {
                             [1, Self::MIN, Self::MAX]
@@ -178,7 +191,8 @@ macro_rules! integer {
                 let (offset, scale) = (<$wide>::from(offset), <$wide>::from(scale));
                 for bytes in bytes.as_chunks_mut().0 {
                     let x = <$wide>::from(Self::from_ne_bytes(*bytes));
-                    let decoded = (x % scale == 0).then(|| x / scale + offset);
+                    let decoded = (x.wrapping_rem(scale) == 0)
+                        .then(|| x.wrapping_div(scale).wrapping_add(offset));
                     let Some(decoded) = decoded.and_then(|x| Self::try_from(x).ok()) else {
                         return false;
                     };
@@ -189,8 +203,9 @@ macro_rules! integer {
         }
     )*};
 }
-integer!(i64: i8, i16, i32, u8, u16, u32);
-integer!(i128: i64, u64);
+integer!(i64, |x: i64, y| Some(x.wrapping_mul(y)); i8, i16, i32, i64, u8, u16, u32);
+// The product can pass even an `i128`.
+integer!(i128, i128::checked_mul; u64);
 
 /// A whole `x`; past the range of an `i128` its nearest, which no element type
 /// holds either.
@@ -338,7 +353,7 @@ mod tests {
         check::<i8, 1>((-128i8).to_ne_bytes(), 0, -1);
         check::<i8, 1>((-128i8).to_ne_bytes(), 1, 1);
         check::<i8, 1>((100i8).to_ne_bytes(), -100, -1);
-        check::<i64, 8>(i64::MIN.to_ne_bytes(), i64::MAX, i64::MIN);
+
         check::<u64, 8>(u64::MAX.to_ne_bytes(), 0, u64::MAX);
     }
 }
