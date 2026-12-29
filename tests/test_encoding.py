@@ -323,9 +323,9 @@ def test_arrays_on_any_chunk_grid_share_one_parse(
     root = zarr.create_group(store=str(path), zarr_format=3)
     for name, (grid, configuration, _) in GRIDS.items():
         group = root.create_group(name)
-        # CF-encoded, so the open decodes the `regular` group (whose sharded
-        # array keeps its shard shape in the signature) and the first group on
-        # another grid, and replays that one's decode for the other grids.
+        # CF-encoded, so the open decodes the first group, and replays its
+        # decode for the other grids. (The sharded array of the `regular` group
+        # keeps its shard shape in the signature, which a plan does not use.)
         kwargs = {
             "shape": (10, 4),
             "dtype": "i2",
@@ -342,8 +342,8 @@ def test_arrays_on_any_chunk_grid_share_one_parse(
     monkeypatch.setattr(backend, "_CODEC_ENCODING_CACHE", {})
     decodes = DecodeCalls(monkeypatch)
     tree = xr.open_datatree(str(path), engine="rustytree")
-    # The root, the `regular` group, and one for the five other grids.
-    assert decodes.count == 3
+    # The root, and one for the six grids.
+    assert decodes.count == 2
     # The unsharded arrays, the sharded ones, and the sharded `regular` one.
     assert len(backend._CODEC_ENCODING_CACHE) == 3
     for name, (_, _, sizes) in GRIDS.items():

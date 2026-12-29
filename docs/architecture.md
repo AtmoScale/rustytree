@@ -384,6 +384,8 @@ rustytree/
 │   ├── __init__.py
 │   ├── backend.py            # RustytreeBackendEntrypoint + _RustyDataStore shim
 │   ├── _decode_plan.py       # per-open decode plans (one decode per group layout)
+│   ├── _gc_pause.py          # garbage collector off while a tree is built
+│   ├── _indexed_tree.py      # lets xarray's default-index pass return at once
 │   ├── _index.py             # LazyIndex (lazy_indexes=True) and to_pandas_indexes
 │   └── _array.py             # RustyBackendArray (xarray BackendArray adapter)
 ├── tests/
@@ -751,9 +753,9 @@ a common non-root prefix.
 A radar store holds hundreds of groups with a handful of layouts, and
 xarray's CF decoding of a group depends on its layout and the decoding
 options alone (the variable names, and each variable's dtype, dimension
-names, attributes and codec setup), except where xarray infers a CF time
+names and attributes), except where xarray infers a CF time
 dtype from the stored values. The walk gives every variable a signature
-string holding those (`var_signature` in `src/walk.rs`, built off the GIL;
+string holding those and its codec setup (`var_signature` in `src/walk.rs`, built off the GIL;
 the shape and chunk shape are left out, except that a sharded array on a
 `regular` grid keeps its shard shape). An `open_datatree` or `open_groups`
 of more than one group makes one `OpenPlans` (`python/rustytree/_decode_plan.py`) and drops
@@ -761,8 +763,12 @@ it with the open:
 
 - `_RustyDataStore.get_variables` makes each variable's setup (its dtypes,
   decoded `_FillValue` and codec keys of `encoding`) once per signature, and
-  records the group's layout key: its variable names with their signatures,
-  and whether each one's values are in memory.
+  records the group's layout key: its variable names, each with the id of what
+  its decode depends on (`OpenPlans.decode_id`: dtype, dimension names,
+  attributes, and the names of the codec keys of `encoding`), and whether each
+  one's values are in memory. Groups that differ only in codecs, shard shape or
+  fill value have one layout: a replay takes those from the group's own
+  `encoding`.
 - `_node_to_dataset` resolves the group's decoding options as without plans
   (`_time_decoding`: default time decoding becomes
   `CFDatetimeCoder(infer_dtype="metadata")`, see *CF time decoding* in
@@ -907,6 +913,13 @@ more transient memory than with plans off (measured in review, build not
 recorded; the open does not stop recording after a number of layouts that
 do not repeat).
 
+While the groups are decoded and the tree is built, Python's garbage collector
+is off (`_gc_pause.gc_paused`, #311): the build allocates only objects that stay
+alive, and on a tree of hundreds of groups the collections took about a quarter
+of the Python time. The walk before it runs with the collector on. Opens in
+several threads share one pause, and a collector the caller had turned off stays
+off.
+
 How much a plan saves is in the Python decode step of each replayed group;
 the pull request (#149) reports the measurements.
 
@@ -956,6 +969,21 @@ merged root afterwards. Merging Datasets that already carried a `LazyIndex`
 would align them, and outer-join a child's own copy of an ancestor's
 coordinate with the ancestor's, where the default open lets the child's
 copy win.
+
+The pass itself rebuilds every group and the tree, which on a tree of hundreds
+of groups took a third or more of the Python time even with nothing to index
+(#311). An engine is not told `create_default_indexes` and cannot say that its
+tree is indexed, so `open_datatree` marks such a tree
+(`python/rustytree/_indexed_tree.py`): its root becomes an instance of a
+`DataTree` subclass without attributes, whose `map_over_datasets` returns the
+tree itself when it is given xarray's own `_maybe_create_default_indexes`
+(compared by identity; private name). The mark comes off in that call, or, with
+`create_default_indexes=False`, when xarray next reads `tree.encoding`, so the
+user gets a plain `DataTree`. A tree is marked only on a `lazy_indexes=True`
+open, when each group's dimension coordinates all have an index and no
+ancestors were merged onto the root (there the rebuild can change the order of
+the root's dimensions). If xarray renames the function or stops calling it this
+way, the pass runs as before.
 
 So xarray's default-index pass does read one kind of coordinate: a
 shadowed one. A node's dataset view puts an inherited coordinate over the

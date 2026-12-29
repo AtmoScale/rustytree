@@ -160,8 +160,8 @@ variable. Dates that fit `datetime64[ns]` after such a reference date give no su
 **Groups of one layout.** An `open_datatree` of more than one group runs
 xarray's decode once per group layout and replays it for the other groups of
 that layout (see *Decode plans* in `docs/architecture.md`). One layout means
-the same variable names, dtypes, dimension names, attributes and codecs. The
-tree is the same.
+the same variable names, dtypes, dimension names and attributes. The tree is the
+same.
 
 A warning xarray issues from its CF decode of a group (not while it decodes
 values) is then issued for the first group of each such layout only. So with

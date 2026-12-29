@@ -309,15 +309,15 @@ The cost is paid once per process, and both forms give the same result (with
 
 ## Faster opens of a large tree
 
-On a tree of hundreds of groups, these two keywords together usually open faster.
+On a tree of hundreds of groups, `lazy_indexes=True` usually opens faster.
 First check that your store is not one of these:
 
 - **Child groups store their own copy of an ancestor's dimension coordinate**, for example
   because the store was written group by group with `ds.to_zarr(group=...)`.
   - Then `lazy_indexes=True` can be much slower than a default open: the copies are read at
     open, one at a time.
-  - With 32 such groups and 60 ms per request (a local S3 stand-in), the open took 2.10 s
-    with both keywords and 0.37 s by default. The time grows with the number of groups.
+  - With 32 such groups and 60 ms per request (a local S3 stand-in), the open took 2.12 s
+    with it and 0.37 s by default. The time grows with the number of groups.
   - Time both opens on your store.
 - **A group has a variable named like an ancestor's dimension coordinate, on other
   dimensions** (a *shadowed* coordinate).
@@ -338,19 +338,16 @@ tree = xr.open_datatree(
     branch="main",
     storage_options={"region": "us-east-1", "anon": True},
     lazy_indexes=True,
-    create_default_indexes=False,
 )
 ```
 
 - `lazy_indexes=True` (rustytree) leaves the dimension coordinates unread at open, except the
   copies above. Each is read when it is first used. On KLOT, that takes the open from 3.76 s
   to 1.48 s.
-- `create_default_indexes=False` (xarray) skips a pass that rebuilds the whole tree. With
-  `lazy_indexes=True` that pass has nothing to index, except a shadowed coordinate. Skipping
-  it saves another 0.13 s on KLOT. rustytree cannot skip the pass for you: xarray does not
-  hand this keyword to the engine.
+- Leave xarray's `create_default_indexes` at its default, `True`. After 0.9.0 its pass over
+  the tree returns at once when `lazy_indexes=True` has already indexed every coordinate.
 
-Do not pass `create_default_indexes=False` alone: the tree then has no indexes at all, and
-the coordinates are still read. [Lazy indexes](lazy.md#lazy-indexes-lazy_indexestrue) says
-what else changes with these keywords.
+Do not pass `create_default_indexes=False` without `lazy_indexes=True`: the tree then has
+no indexes at all, and the coordinates are still read. [Lazy indexes](lazy.md#lazy-indexes-lazy_indexestrue) says
+what else changes with `lazy_indexes=True`.
 [Measurements](lazy.md#measurements) says how the times were taken.

@@ -1,8 +1,8 @@
 """Decode each group layout of a tree open once, and replay it for the others.
 
 A store such as a radar archive holds hundreds of groups with a handful of
-layouts: the same variable names, dtypes, dimension names, attributes and
-codecs, with different shapes and chunks. xarray's CF decoding of a group
+layouts: the same variable names, dtypes, dimension names and attributes,
+with different shapes, chunks, codecs and fill values. xarray's CF decoding of a group
 (`decode_cf_variables`) depends on nothing else, apart from the decoding
 options and, for a CF time variable whose dtype xarray infers from its
 values, those values. The first group of each layout goes through xarray;
@@ -185,18 +185,36 @@ class OpenPlans:
     setups : dict
         Per-variable setups (dtypes, decoded fill value, codec encoding) by
         signature, filled by `backend._RustyDataStore.get_variables`. Each
-        value carries a small integer id that stands for its signature in
+        value carries the `decode_id` that stands for its signature in
         layout keys.
     decodes : dict
         Decode plans by layout key, or `_UNPLANNABLE` for a layout left to
         xarray.
     """
 
-    __slots__ = ("decodes", "setups")
+    __slots__ = ("_decode_ids", "decodes", "setups")
 
     def __init__(self) -> None:
         self.setups: dict[str, Any] = {}
         self.decodes: dict[Hashable, Any] = {}
+        self._decode_ids: dict[tuple[str, frozenset[str] | None], int] = {}
+
+    def decode_id(self, sig: str, codecs: Mapping[str, Any] | None) -> int:
+        """The id of what a decode plan depends on in the signature ``sig``,
+        for a variable whose codec keys of ``encoding`` are ``codecs``.
+
+        That is the part of the signature before its NUL (dtype, dimension
+        names, attributes: all xarray's CF decoding reads) and the *names* of
+        the codec keys. Their values (codecs, shard shape, fill value) are not
+        part of it: the decode does not read them, and a replay takes each
+        from the group's own encoding. So the sweeps of a radar store that
+        differ only in those share one plan.
+        """
+        # Every variable's encoding has "chunks"; a sharded one's codec keys
+        # name it again.
+        names = None if codecs is None else frozenset(codecs) - {"chunks"}
+        key = (sig.partition("\0")[0], names)
+        return self._decode_ids.setdefault(key, len(self._decode_ids))
 
 
 def _is_immutable(value: Any) -> bool:
@@ -256,10 +274,14 @@ def _value_sources(
     which groups cannot share."""
     sources = []
     for key, value in out.items():
-        if key in attrs and attrs[key] is value:
-            sources.append((key, _FROM_ATTRS, key))
-        elif encoding is not None and key in encoding and encoding[key] is value:
+        # The encoding first: an attribute can have a codec key's name and the
+        # same object as its value (``shards: null``), and only the attributes
+        # are the same for every group of the layout. xarray never moves an
+        # attribute over an encoding entry that is there (`safe_setitem`).
+        if encoding is not None and key in encoding and encoding[key] is value:
             sources.append((key, _FROM_ENCODING, key))
+        elif key in attrs and attrs[key] is value:
+            sources.append((key, _FROM_ATTRS, key))
         elif _is_immutable(value):
             sources.append((key, _CONSTANT, value))
         else:
@@ -412,8 +434,8 @@ def replay(
         passes None when a decoding option is not recognised,
         `backend._plannable_options`).
     layout : tuple or None
-        The group's variable names, each with its signature id and whether
-        its values are in memory (`backend._RustyDataStore.layout`); None
+        The group's variable names, each with its
+        `OpenPlans.decode_id` and whether its values are in memory (`backend._RustyDataStore.layout`); None
         when a variable has no signature, which leaves the group to xarray.
     variables, attrs : mapping
         The group's variables and attributes, as ``store.load()`` gives them.

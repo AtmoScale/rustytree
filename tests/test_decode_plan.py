@@ -386,6 +386,67 @@ def test_group_matches_the_store_entrypoint(
     assert counts.counts == {"recorded": 3, "replayed": 7, "unplannable": 1}
 
 
+@pytest.mark.parametrize("lazy_indexes", [False, True])
+def test_groups_that_differ_only_in_codecs_share_a_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lazy_indexes: bool
+) -> None:
+    """The sweeps of a radar store differ in fill value and shard shape (#311).
+    They are decoded once, and each keeps its own codec keys in `encoding`,
+    also under an attribute that has a codec key's name and value."""
+    store = tmp_path / "codecs.zarr"
+    root = zarr.open_group(str(store), mode="w", zarr_format=3)
+    setups: list[dict[str, Any]] = [
+        {"chunks": (4,), "fill_value": 0},
+        {"chunks": (4,), "fill_value": 7},
+        {"chunks": (2,), "shards": (4,), "fill_value": 0},
+        {"chunks": (1,), "shards": (4,), "fill_value": 0},
+        {"chunks": (4,), "fill_value": 0, "compressors": None},
+    ]
+    for i, setup in enumerate(setups):
+        group = root.create_group(f"g{i}")
+        array = group.create_array("v", shape=(8,), dtype="int16", dimension_names=("x",), **setup)
+        array.attrs.update({"scale_factor": 0.5, "_FillValue": 3, "shards": None})
+        array[:4] = np.arange(4)
+    expected = _open(str(store), False, monkeypatch, lazy_indexes=lazy_indexes)
+    counts = _Counts(monkeypatch)
+    actual = _open(str(store), True, monkeypatch, lazy_indexes=lazy_indexes)
+    # The root (no variable) has no plan.
+    assert counts.counts == {"recorded": 1, "replayed": len(setups) - 1}
+    _assert_same_tree(actual, expected)
+    for i, setup in enumerate(setups):
+        encoding = actual[f"g{i}"].dataset["v"].encoding
+        assert encoding["fill_value"] == setup["fill_value"]
+        assert encoding["shards"] == setup.get("shards")
+
+
+def test_groups_with_and_without_codec_keys_have_their_own_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A group whose codecs zarr-python cannot describe has no codec keys in
+    `encoding`; its plan must not be replayed for one that has them."""
+    store = tmp_path / "keys.zarr"
+    root = zarr.open_group(str(store), mode="w", zarr_format=3)
+    for i in range(4):
+        array = root.create_group(f"g{i}").create_array(
+            "v", shape=(4,), chunks=(4,), dtype="int16", dimension_names=("x",), fill_value=i % 2
+        )
+        array.attrs["scale_factor"] = 0.5
+    codec_encoding = backend._codec_encoding
+
+    def without_fill_value_0(metadata: str, failed: Any) -> dict[str, Any] | None:
+        out = codec_encoding(metadata, failed)
+        return None if out is not None and out["fill_value"] == 0 else out
+
+    monkeypatch.setattr(backend, "_codec_encoding", without_fill_value_0)
+    expected = _open(str(store), False, monkeypatch)
+    counts = _Counts(monkeypatch)
+    actual = _open(str(store), True, monkeypatch)
+    assert counts.counts == {"recorded": 2, "replayed": 2}
+    _assert_same_tree(actual, expected)
+    assert "fill_value" not in actual["g0"].dataset["v"].encoding
+    assert actual["g1"].dataset["v"].encoding["fill_value"] == 1
+
+
 def test_plans_do_not_outlive_their_open(
     tree_stores: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
