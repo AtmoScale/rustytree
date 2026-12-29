@@ -26,16 +26,15 @@ uv pip install --python .venv/bin/python maturin
 .venv/bin/maturin develop --release
 ```
 
-To run the demo notebook, first install Jupyter and the packages that the
-notebook imports; they are not in the `dev` extra:
+To run the demo notebooks, first install Jupyter and the packages that the
+notebooks import; they are not in the `dev` extra:
 
 ```bash
 uv pip install jupyterlab xradar cmweather matplotlib
-.venv/bin/jupyter lab notebooks/demo.ipynb
+.venv/bin/jupyter lab notebooks/
 ```
 
-Neither needs AWS credentials: the notebook reads the public KLOT store
-anonymously.
+None of them needs AWS credentials: they read public stores anonymously.
 
 ## Validation gates
 

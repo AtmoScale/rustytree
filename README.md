@@ -126,8 +126,13 @@ platforms.
   inputs, groups, lazy reads, Dask, errors.
 - [Architecture](https://rustytree.readthedocs.io/en/latest/architecture.html):
   how it works inside.
-- [Demo notebook](https://github.com/AtmoScale/rustytree/blob/main/notebooks/demo.ipynb):
-  a CT scan, the ERA5 climate record, and the radar archive opened with both engines.
+- Demo notebooks, on public data:
+  [a short introduction](https://github.com/AtmoScale/rustytree/blob/main/notebooks/demo.ipynb)
+  with a CT scan,
+  [the ERA5 climate record](https://github.com/AtmoScale/rustytree/blob/main/notebooks/demo_era5.ipynb)
+  (needs a version newer than 0.9.0), and
+  [the radar archive](https://github.com/AtmoScale/rustytree/blob/main/notebooks/demo_radar.ipynb)
+  opened with both engines.
 - [Contributing](https://rustytree.readthedocs.io/en/latest/contributing.html):
   build from source, run the tests, open a pull request.
 
