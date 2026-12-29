@@ -1110,7 +1110,7 @@ async fn walk_icechunk_session_snapshot(
     // otherwise drop. A group is kept, and an array kept with its parent
     // group, when `keeps_group` holds for that group's path:
     //   - `recursive=true`: the root group or a descendant of it
-    //     (`in_subtree`). On a writable session, icechunk 2.5's
+    //     (`in_subtree`). On a writable session, icechunk 2.6's
     //     `list_nodes` also returns every uncommitted node of the session
     //     wherever it lies (`updated_nodes` chains the change set's new
     //     nodes without a parent filter; its own callers filter them), so

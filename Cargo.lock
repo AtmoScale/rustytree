@@ -526,9 +526,9 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime-api"
-version = "1.22.1"
+version = "1.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20b0ce5fd8f8ec576f6737cf9a3a02172fddad2b90b8874577a4647fab11425c"
+checksum = "224f2e3029773af6118a427bb8a560a7ffce7f8aa6cf20f839f79b899a193bcb"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api-macros",
@@ -565,9 +565,9 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-types"
-version = "1.9.5"
+version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2085f9721fb3755821f8db7611a67ed15f4d6fdba6785b4db8ed7cd18eebee0f"
+checksum = "e52212b541faf7ffe306b121fa33c34e4f5043cb61ce9e185d0af5a7c7bf3505"
 dependencies = [
  "base64-simd",
  "bytes",
@@ -576,6 +576,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "indexmap 2.15.0",
  "itoa",
  "pin-project-lite",
  "ryu",
@@ -1569,7 +1570,7 @@ dependencies = [
  "futures-core",
  "futures-sink",
  "http",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "slab",
  "tokio",
  "tokio-util",
@@ -1788,9 +1789,9 @@ dependencies = [
 
 [[package]]
 name = "icechunk"
-version = "2.5.0"
+version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b07de64d92a86ba21e9e354cf73021fde7ba8157dede01b84024dfbf5f6c991"
+checksum = "4b7e8002deb2f9f41871969c17ee168fc3baa3643aed6e8dd7b365534463db01"
 dependencies = [
  "async-recursion",
  "async-stream",
@@ -1833,9 +1834,9 @@ dependencies = [
 
 [[package]]
 name = "icechunk-arrow-object-store"
-version = "2.5.0"
+version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1cbe4d17cf7697a8d8d7874d79e63bf793e26fc25a65aef198fae6e5b374f637"
+checksum = "7d7053a8567f2ea8ac552716e7532d6cbafa58c903f97d3c39f1ac2b0338a55e"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1857,9 +1858,9 @@ dependencies = [
 
 [[package]]
 name = "icechunk-format"
-version = "2.5.0"
+version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c180ed14b7f47428221ee184150976e253f743327fcc07769818ae961eb70f68"
+checksum = "5004edc9d4c35abf7c5f9e58149a7a64fb1e5ca12982534c47cb2fd871cf0a56"
 dependencies = [
  "base32",
  "bytes",
@@ -1883,9 +1884,9 @@ dependencies = [
 
 [[package]]
 name = "icechunk-macros"
-version = "2.5.0"
+version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d8e9b909e4e245d8b247d2c06c35bbae2b12b21e57c96569382097c414a450c"
+checksum = "56cb2f4af75b01b56b44faabec4547ec410eb69c02d4054adb96c204c11c28d8"
 dependencies = [
  "quote",
  "syn 3.0.2",
@@ -1893,9 +1894,9 @@ dependencies = [
 
 [[package]]
 name = "icechunk-s3"
-version = "2.5.0"
+version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a840385c8b2b88c90c6d2cb2dda7797e0d0c37b263702c53451a111088ab1b72"
+checksum = "0970ff7cb9f03e560cfa46acf8aa952970094ccec48837937c13e060d6f732fd"
 dependencies = [
  "async-trait",
  "aws-config",
@@ -1921,9 +1922,9 @@ dependencies = [
 
 [[package]]
 name = "icechunk-storage"
-version = "2.5.0"
+version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04ed1d2089bc8bf8ca8c779c37f5669c918b886ada3e8a05cff0b30f668e5871"
+checksum = "b00b3b3e7065af394d42d2f3a8544d67c228f3967bfb9aae7ef8c5c8795dd27b"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1946,9 +1947,9 @@ dependencies = [
 
 [[package]]
 name = "icechunk-types"
-version = "2.5.0"
+version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5bcf88190ae551bef487d78be988b4f7af5624d20a0cc55b021b8b77bb755757"
+checksum = "74d80c2da01fb4591fc61d31a2ed2c7defaafe47e66850a90e4205258fc098df"
 dependencies = [
  "serde",
  "serde_with",
@@ -2085,9 +2086,9 @@ dependencies = [
 
 [[package]]
 name = "indexmap"
-version = "2.14.0"
+version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d466e9454f08e4a911e14806c24e16fba1b4c121d1ea474396f396069cf949d9"
+checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.0",
@@ -3468,7 +3469,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "foldhash 0.2.0",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "itoa",
  "memchr",
  "serde",
@@ -3510,7 +3511,7 @@ dependencies = [
  "chrono",
  "hex",
  "indexmap 1.9.3",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "schemars 0.9.0",
  "schemars 1.2.1",
  "serde_core",
@@ -3537,7 +3538,7 @@ version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7b4db627b98b36d4203a7b458cf3573730f2bb591b28871d916dfa9efabfd41f"
 dependencies = [
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "itoa",
  "ryu",
  "serde",
@@ -3949,7 +3950,7 @@ version = "0.19.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1b5bb770da30e5cbfde35a2d7b9b8a2c4b8ef89548a7a6aeab5c9a576e3e7421"
 dependencies = [
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "toml_datetime",
  "winnow",
 ]
@@ -4310,7 +4311,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bb0e353e6a2fbdc176932bbaab493762eb1255a7900fe0fea1a2f96c296cc909"
 dependencies = [
  "anyhow",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "wasm-encoder",
  "wasmparser",
 ]
@@ -4336,7 +4337,7 @@ checksum = "47b807c72e1bac69382b3a6fb3dbe8ea4c0ed87ff5629b8685ae6b9a611028fe"
 dependencies = [
  "bitflags 2.11.1",
  "hashbrown 0.15.5",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "semver",
 ]
 
@@ -4675,7 +4676,7 @@ checksum = "b7c566e0f4b284dd6561c786d9cb0142da491f46a9fbed79ea69cdad5db17f21"
 dependencies = [
  "anyhow",
  "heck",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "prettyplease",
  "syn 2.0.117",
  "wasm-metadata",
@@ -4706,7 +4707,7 @@ checksum = "9d66ea20e9553b30172b5e831994e35fbde2d165325bec84fc43dbf6f4eb9cb2"
 dependencies = [
  "anyhow",
  "bitflags 2.11.1",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "log",
  "serde",
  "serde_derive",
@@ -4725,7 +4726,7 @@ checksum = "ecc8ac4bc1dc3381b7f59c34f00b67e18f910c2c0f50015669dde7def656a736"
 dependencies = [
  "anyhow",
  "id-arena",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "log",
  "semver",
  "serde",
@@ -4924,9 +4925,9 @@ dependencies = [
 
 [[package]]
 name = "zarrs_icechunk"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1182f21237be9c59cc1bd88a320600ba9cf106a9d5490e120e27cf0403cb231"
+checksum = "46bdf6cca10f815f2714807e0a46bde9df9d9bb8984ad4f262b94535d13fb122"
 dependencies = [
  "async-trait",
  "futures",

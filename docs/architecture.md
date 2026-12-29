@@ -35,8 +35,8 @@ Reading icechunk requires icechunk's storage layer.
 
 The official Rust adapter [`zarrs_icechunk`](https://github.com/zarrs/zarrs_icechunk)
 exposes `AsyncIcechunkStore::new(session)` returning an
-`AsyncReadableStorageTraits` impl. `rustytree` pins `icechunk = "=2.5.0"`,
-`zarrs = "0.23.15"`, `zarrs_icechunk = "0.8"`.
+`AsyncReadableStorageTraits` impl. `rustytree` pins `icechunk = "=2.6.0"`,
+`zarrs = "0.23.15"`, `zarrs_icechunk = "0.9"`.
 
 icechunk reframes the bottleneck profile:
 
@@ -80,7 +80,7 @@ icechunk's public parts (`RepoInfo`, `RepositoryConfig`, `AssetManager`,
 compares the serialized session with icechunk's own: the configuration, the
 storage settings, the limits of the asset manager, the virtual chunk resolver
 and the snapshot id. The preload is not part of those bytes.
-`preload_manifests` is a copy of icechunk 2.5.0's private function: stub tests
+`preload_manifests` is a copy of icechunk 2.6.0's private function: stub tests
 compare its requests with icechunk's, and an icechunk bump compares the code
 by hand ([Bumping icechunk](contributing.md#bumping-icechunk)). A version-1
 repository has no `repo` object: it opens through icechunk's two calls, after

@@ -13,6 +13,19 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ### Changed
 
+- rustytree links Icechunk 2.6 ([#326], #258): `icechunk` goes from 2.5.0 to
+  2.6.0 and `zarrs_icechunk` from 0.8 to 0.9. A session with requester-pays
+  credentials for its virtual chunks now opens
+  (`icechunk.s3_credentials(..., requester_pays=True)` or
+  `icechunk.gcs_credentials(..., billing_project=...)`). It failed with
+  ``unknown variant `s3_requester_pays` `` (or `gcs_requester_pays`).
+  - The supported Python package is now `icechunk>=2.6,<2.7`: upgrade it
+    together with rustytree. Sessions of Python icechunk 2.5 still open in
+    our tests, but that is not supported. One read of theirs stops working: a
+    virtual chunk container declared with `requester_pays=True` and read
+    with plain credentials, which 2.5 has no way to replace, now fails with
+    an error that names the credentials to use. Python icechunk 2.6 refuses
+    that mix itself, when it opens the repository.
 - Reviews: a pull request that changes `src/` or `python/rustytree/` gets one
   short review instead of the multi-agent process of several rounds, and the
   others get none ([#325]). The new check `review line` fails while such a pull
@@ -3745,3 +3758,4 @@ below.
 [#320]: https://github.com/AtmoScale/rustytree/pull/320
 [#322]: https://github.com/AtmoScale/rustytree/pull/322
 [#325]: https://github.com/AtmoScale/rustytree/pull/325
+[#326]: https://github.com/AtmoScale/rustytree/pull/326
