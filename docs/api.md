@@ -1,7 +1,8 @@
 # API
 
 You do not need to import `rustytree` to open a store: xarray finds the engine
-by its name.
+by its name. Where other engine plugins are installed, importing it makes the
+first open faster: see [Faster first open](usage/tuning.md#faster-first-open).
 
 ## Example
 
