@@ -385,6 +385,7 @@ rustytree/
 │   ├── backend.py            # RustytreeBackendEntrypoint + _RustyDataStore shim
 │   ├── _decode_plan.py       # per-open decode plans (one decode per group layout)
 │   ├── _gc_pause.py          # garbage collector off while a tree is built
+│   ├── _indexed_tree.py      # lets xarray's default-index pass return at once
 │   ├── _index.py             # LazyIndex (lazy_indexes=True) and to_pandas_indexes
 │   └── _array.py             # RustyBackendArray (xarray BackendArray adapter)
 ├── tests/
@@ -968,6 +969,21 @@ merged root afterwards. Merging Datasets that already carried a `LazyIndex`
 would align them, and outer-join a child's own copy of an ancestor's
 coordinate with the ancestor's, where the default open lets the child's
 copy win.
+
+The pass itself rebuilds every group and the tree, which on a tree of hundreds
+of groups took a third or more of the Python time even with nothing to index
+(#311). An engine is not told `create_default_indexes` and cannot say that its
+tree is indexed, so `open_datatree` marks such a tree
+(`python/rustytree/_indexed_tree.py`): its root becomes an instance of a
+`DataTree` subclass without attributes, whose `map_over_datasets` returns the
+tree itself when it is given xarray's own `_maybe_create_default_indexes`
+(compared by identity; private name). The mark comes off in that call, or, with
+`create_default_indexes=False`, when xarray next reads `tree.encoding`, so the
+user gets a plain `DataTree`. A tree is marked only on a `lazy_indexes=True`
+open, when each group's dimension coordinates all have an index and no
+ancestors were merged onto the root (there the rebuild can change the order of
+the root's dimensions). If xarray renames the function or stops calling it this
+way, the pass runs as before.
 
 So xarray's default-index pass does read one kind of coordinate: a
 shadowed one. A node's dataset view puts an inherited coordinate over the

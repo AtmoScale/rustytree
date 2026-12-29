@@ -22,10 +22,15 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
     once. A warning of xarray's CF decode is then issued once for all of them,
     where it came once for each such setup.
 
+  - After a `lazy_indexes=True` open, xarray's default-index pass
+    (`create_default_indexes=True`, the default) no longer rebuilds the tree when
+    every coordinate has its index already. `create_default_indexes=False` is no
+    longer needed for a fast open, and the docs no longer recommend it.
+
   On the full KLOT V2 store (254 groups, 5060 variables), opened from its
-  `s3://` URL with `lazy_indexes=True` and `create_default_indexes=False`, the
-  Python part went from 0.48 s to 0.29 s and the whole open from 1.05 s to
-  0.95 s (medians of 7 new processes, release build, a 4-CPU cloud machine).
+  `s3://` URL with `lazy_indexes=True` and nothing else for speed, the Python
+  part went from 0.67 s to 0.30 s and the whole open from 1.24 s to 0.91 s
+  (medians of 9 new processes, release build, a 4-CPU cloud machine).
 - Reviews: a pull request that changes `src/` or `python/rustytree/` gets one
   short review instead of the multi-agent process of several rounds, and the
   others get none ([#325]). The new check `review line` fails while such a pull

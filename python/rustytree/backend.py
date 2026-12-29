@@ -56,6 +56,7 @@ from xarray.core.variable import Variable
 from rustytree._array import RustyBackendArray, cast_to_read_dtype
 from rustytree._decode_plan import OpenPlans, record, replay
 from rustytree._gc_pause import gc_paused
+from rustytree._indexed_tree import indexed_tree
 from rustytree._index import (
     attach_lazy_indexes,
     lazy_indexed_coordinates,
@@ -1530,7 +1531,12 @@ class RustytreeBackendEntrypoint(BackendEntrypoint):
                 groups[ROOT].set_close(close)
             if lazy_indexes:
                 groups = _unindex_shadowed_coordinates(groups)
-            return _datatree_from_groups(groups)
+            built = _datatree_from_groups(groups)
+            # Rebuilding a root that took its ancestors' variables can change
+            # the order of its dimensions, so xarray's pass still does it.
+            if lazy_indexes and not merge_ancestors:
+                built = indexed_tree(built, groups.values())
+            return built
 
     def open_groups_as_dict(
         self,

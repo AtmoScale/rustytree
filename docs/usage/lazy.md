@@ -2,10 +2,8 @@
 
 Variables come back lazy: chunks are not fetched until xarray asks for them, except that
 1-D self-named dimension coordinates are read at open. Pass `lazy_indexes=True` to read
-those on first use instead. On most large trees that opens much faster, and passing
-`create_default_indexes=False` with it saves a little more. Two kinds of store are
-exceptions, where one or both keywords do harm:
-[check them first](#two-kinds-of-store-to-check-first).
+those on first use instead. On most large trees that opens much faster. Some stores are
+an exception: [check yours first](#two-kinds-of-store-to-check-first).
 
 With or without `lazy_indexes=True`, a time variable is read at open in two cases:
 
@@ -16,8 +14,7 @@ See [CF time decoding](times.md#cf-time-decoding). `session` is as in
 [Getting started](../getting-started.md#open-a-store).
 
 ```python
-tree = xr.open_datatree(session.store, engine="rustytree",
-                        lazy_indexes=True, create_default_indexes=False)
+tree = xr.open_datatree(session.store, engine="rustytree", lazy_indexes=True)
 ```
 
 ## Lazy reads
@@ -195,7 +192,7 @@ A single integer that is not a valid position raises `IndexError`, and a float o
 `datetime64` raises `TypeError`. This is xarray's behaviour: `engine="zarr"` gives the same two results with and
 without the keyword. [Details](#details-what-is-read-and-when) says what else happens to a shadowed coordinate.
 
-### Pass `create_default_indexes=False` with it
+### Leave `create_default_indexes` at its default
 
 `create_default_indexes` is an xarray keyword of `xr.open_datatree`, `xr.open_groups` and
 `xr.open_dataset` (default `True`).
@@ -203,29 +200,18 @@ After the backend returns, xarray goes over every group. It gives each 1-D dimen
 coordinate that has no index yet a default `PandasIndex`.
 
 With `lazy_indexes=True` the backend has already given every such coordinate its
-`LazyIndex`, except a shadowed one. So on a store without shadowed coordinates that pass
-has nothing to index. It still costs time, because xarray rebuilds every group, and the
-tree, to run it. This skips it (`session` as in
-[Getting started](../getting-started.md#open-a-store)):
+`LazyIndex`, except a shadowed one. xarray would still rebuild every group, and the tree.
+On `xr.open_datatree` rustytree makes that pass return at once when every coordinate has
+its index, so `create_default_indexes=False` saves nothing. The pass runs in full:
 
-```python
-tree = xr.open_datatree(session.store, engine="rustytree",
-                        lazy_indexes=True, create_default_indexes=False)
-```
-
-Without shadowed coordinates, the tree has a `LazyIndex` on the same coordinates, the same
-inherited coordinates and the same variables, and `.sel` gives the same results. One thing
-can differ: the order of the dimensions of the root, on a `group=` open that merges the
-ancestors' variables onto it (`include_ancestor_coords=True`, the default). It shows in
-`tree.sizes`, in the `repr` of the tree, and in `tree.to_dataset(inherit=False)`, where the
-index levels of `to_dataframe()` follow it. The values and the indexes are the same.
-
-The open times with and without the keyword are under
-[Measurements](#measurements).
+- on a store with a shadowed coordinate, which it indexes;
+- on a `group=` open that merges the ancestors' variables onto the root
+  (`include_ancestor_coords=True`, the default), because the pass can change the order of
+  the root's dimensions.
 
 :::{warning}
-Do not pass it without `lazy_indexes=True` unless you want no indexes at all. On a default
-open:
+Do not pass `create_default_indexes=False` without `lazy_indexes=True` unless you want no
+indexes at all. On a default open:
 
 - it leaves every dimension coordinate without an index: `ds.xindexes` is empty;
 - a child group does not inherit its ancestors' coordinates, because a DataTree inherits
@@ -460,7 +446,10 @@ keywords (see [Lazy indexes](#lazy-indexes-lazy_indexestrue)):
 | `lazy_indexes=True` | 1.48 s (1.25 to 1.88) | 0.29 s | 0.37 s |
 | `lazy_indexes=True, create_default_indexes=False` | 1.35 s (1.29 to 1.74) | 0.17 s | 0.22 s |
 
-So `create_default_indexes=False` saves 0.13 s on KLOT and 0.15 s on the local store. The
+These times were taken before 0.9.0 was released. After 0.9.0, `lazy_indexes=True` alone skips the
+same work ([above](#leave-create_default_indexes-at-its-default)).
+
+There, `create_default_indexes=False` saved 0.13 s on KLOT and 0.15 s on the local store. The
 saving is Python time, which grows with the number of groups and variables, not with the
 distance to the store. On KLOT the whole open varies between runs by more than that, so
 the "Python part" column shows the saving best. Neither store has a child group with its own
