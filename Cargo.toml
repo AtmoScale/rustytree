@@ -67,6 +67,14 @@ unsafe_cell_slice = "0.2.2" # zarrs's disjoint-view output buffer (#97); already
 zarrs_object_store = { version = "0.7", features = ["fs", "aws"] }
 serde_json = "1"
 
+# The `gribberish` codec: each chunk is one GRIB message, as in the virtual
+# Icechunk stores of dynamical.org. Its `zarrs` feature registers the codec
+# with zarrs when it is linked (`src/lib.rs` names the crate for that), so its
+# zarrs must be the one above: a second copy in Cargo.lock would register it
+# where rustytree does not look. The default features `png` and `jpeg` decode
+# those GRIB packings; `jpeg` compiles the C library OpenJPEG.
+gribberish = { version = "1.13.1", features = ["zarrs"] }
+
 # icechunk = transactional Zarr v3 storage layer. `zarrs_icechunk` wraps an
 # icechunk `Session` as `AsyncReadableListableStorageTraits` so the walk
 # code stays polymorphic: the same `open_single` runs against either an

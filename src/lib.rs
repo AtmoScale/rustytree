@@ -8,6 +8,9 @@
 //! recursive and parallel; each variable carries a `ZarrsArrayHandle`
 //! that defers chunk reads until xarray asks for them.
 
+// Registers the `gribberish` codec with zarrs at link time. Nothing here calls
+// the crate, and rustc leaves out a dependency that is not named.
+use gribberish as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use numpy::PyArray1;
@@ -36,6 +39,7 @@ mod positions;
 mod py_credentials;
 mod redacted_store;
 mod runtime;
+mod scale_offset;
 mod shards;
 mod store;
 #[cfg(test)]
@@ -516,6 +520,7 @@ fn rustytree(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // when neither is set and never fails the import.
     logging::init_from_env();
     fixed_scale_offset::register();
+    scale_offset::register();
     transpose::register();
     m.add("ICECHUNK_VERSION", ICECHUNK_VERSION)?;
     m.add_function(wrap_pyfunction!(open_datatree, m)?)?;
