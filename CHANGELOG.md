@@ -66,7 +66,7 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   request has no line in its description that says how it was reviewed.
   `tools/review/` and its tests are removed. No behavior change.
 - The demo notebook is rewritten and is now `notebooks/demo.ipynb`, not
-  `notebooks/klot_demo.ipynb` ([#331], [#NEW], #247). It no longer opens the full
+  `notebooks/klot_demo.ipynb` ([#331], [#334], #247). It no longer opens the full
   tree with `chunks={}`, which takes several GB of memory. It starts with a store
   that is not radar data, a CT scan in four resolutions. Then it times the same
   open of the KLOT archive with both engines, checks that the two trees are the
@@ -3807,4 +3807,4 @@ below.
 [#329]: https://github.com/AtmoScale/rustytree/pull/329
 [#330]: https://github.com/AtmoScale/rustytree/pull/330
 [#331]: https://github.com/AtmoScale/rustytree/pull/331
-[#NEW]: https://github.com/AtmoScale/rustytree/pull/NEW
+[#334]: https://github.com/AtmoScale/rustytree/pull/334
