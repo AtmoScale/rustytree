@@ -379,6 +379,7 @@ rustytree/
 │   ├── error.rs              # RustytreeError (thiserror) + impl From → PyErr
 │   ├── fixed_scale_offset.rs # numcodecs.fixedscaleoffset, as numcodecs decodes it
 │   ├── pcodec.rs             # numcodecs.pcodec, with the settings numcodecs writes
+│   ├── scale_offset.rs       # scale_offset filter of Zarr v3, which zarrs lacks
 │   ├── transpose.rs          # transpose codec of fixed-size dtypes, decoded in tiles
 │   └── test_support.rs       # Helpers shared by the unit tests
 ├── python/rustytree/         # Python package
@@ -1542,7 +1543,7 @@ store does.
   made of the fill value, so `with_fill_value` gives every filter of a sharded
   array the array's fill value when the array is made from its metadata. An
   array with a filter that zarrs is built without (`astype`, `delta`,
-  `quantize` and `bitround` of numcodecs, `scale_offset`) fails to open, and its
+  `quantize` and `bitround` of numcodecs, `cast_value`) fails to open, and its
   group with it, alone or in a chain. And zarrs appends
   the decoded elements to a `Vec` one at a time, which is not vectorized. The
   filter's `dtype` and `astype` may also be spelled as names (#302): zarr-python
@@ -1577,6 +1578,23 @@ store does.
   only changes the `delta_spec` `no_op`, which numcodecs writes, to `none`, the
   older name of the same setting and the only one zarrs 0.23.15 knows. Reads do
   not use it.
+
+  *`scale_offset`*. zarrs 0.23.15 does not have this filter of Zarr v3, so
+  `src/scale_offset.rs` is registered in the same way. It decodes
+  `stored / scale + offset` in the dtype of the array and, as zarr-python
+  does, raises where an integer is not exact or out of range (`int64` wraps
+  around, as there). It also encodes the fill value for what comes after it, so the array's own fill value, which
+  `with_fill_value` gives to `fixedscaleoffset`, would be wrong behind it: in a
+  chain with both, `fixedscaleoffset` takes what zarrs hands it. A sharded array
+  with a `scale_offset` and two `fixedscaleoffset` raises on a read.
+
+  *`gribberish`*. Each chunk is one GRIB message. The crate `gribberish` holds
+  the codec and registers it with zarrs at link time (`use gribberish as _;` in
+  `src/lib.rs`). It is not optional: zarrs makes the codecs of every array when
+  a group is opened, so without it one GRIB array fails the whole open, and a
+  codec of a Python package cannot be handed to zarrs. It decodes a chunk whole,
+  on one thread. An array of an integer dtype, which zarr-python casts to, opens
+  and raises on a read.
 
   *`transpose`* (#288). `src/transpose.rs` is registered in the same way and
   replaces zarrs's decode of a fixed-size dtype. zarrs 0.23.15 copies a chunk

@@ -28,7 +28,7 @@ import pytest
 import xarray as xr
 import zarr
 from conftest import assert_same_array, write_store
-from zarr.codecs import BytesCodec, ScaleOffset, ShardingCodec, TransposeCodec
+from zarr.codecs import BytesCodec, ShardingCodec, TransposeCodec
 
 from rustytree._rustytree import open_datatree
 
@@ -581,7 +581,6 @@ def test_fixedscaleoffset_chain_before_shards_within_shards(tmp_path: Path, dtyp
         _numcodecs.Delta(dtype="<f4", astype="<i2").to_dict(),
         _numcodecs.Quantize(digits=2, dtype="<f4").to_dict(),
         _numcodecs.BitRound(keepbits=3).to_dict(),
-        ScaleOffset(offset=1).to_dict(),
         # zarr-python needs another package, cast-value-rs, to make this one.
         {"name": "cast_value", "configuration": {"data_type": "int16"}},
     ],
@@ -589,8 +588,8 @@ def test_fixedscaleoffset_chain_before_shards_within_shards(tmp_path: Path, dtyp
 )
 def test_fixedscaleoffset_chain_with_an_unsupported_filter(tmp_path: Path, other: dict) -> None:
     """zarrs is built without these filters: the open fails and names the one.
-    ``scale_offset`` and ``cast_value`` change the fill value for the filters
-    after them, which rustytree does not account for."""
+    ``cast_value`` changes the fill value for the filters
+    after it, which rustytree does not account for."""
     path = tmp_path / "s.zarr"
     zarr.create_group(store=str(path), zarr_format=3).create_array(
         "v",

@@ -20,6 +20,15 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   Earthmover's public ERA5 store, a nested Icechunk repository, uses this codec.
   An open of it failed with `codec numcodecs.pcodec is not supported`. No extra
   package is needed to read them.
+- Arrays whose chunks are GRIB messages now open and read ([#337]): the codec
+  `gribberish`, as in the virtual Icechunk stores that dynamical.org publishes
+  of NOAA and ECMWF models. An open of one failed with `codec gribberish is not
+  supported`. The decoder is built in: the Python package gribberish is not
+  needed. It makes the wheel about 0.3 MB larger (13.2 to 13.5 MB on x86_64
+  Linux). Such a store has to be opened through a session that authorizes the
+  bucket of the GRIB files (`docs/getting-started.md`, *GRIB files*).
+- The `scale_offset` filter of Zarr v3 ([#337]), which those stores also use,
+  for integers, `float32` and `float64`.
 
 ### Changed
 
@@ -3816,3 +3825,4 @@ below.
 [#331]: https://github.com/AtmoScale/rustytree/pull/331
 [#334]: https://github.com/AtmoScale/rustytree/pull/334
 [#336]: https://github.com/AtmoScale/rustytree/pull/336
+[#337]: https://github.com/AtmoScale/rustytree/pull/337

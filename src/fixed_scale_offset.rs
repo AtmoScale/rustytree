@@ -30,7 +30,7 @@ use zarrs::array::codec::{
     CodecChain, FixedScaleOffsetCodec, FixedScaleOffsetCodecConfigurationNumcodecsF64,
     FixedScaleOffsetDataTypeExt, FixedScaleOffsetElementType as ElementType,
 };
-use zarrs::array::{Array, ArrayShardedExt, ChunkShape, DataType, FillValue};
+use zarrs::array::{Array, ArrayMetadata, ArrayShardedExt, ChunkShape, DataType, FillValue};
 use zarrs::metadata::Configuration;
 use zarrs::metadata::v3::MetadataV3;
 use zarrs::plugin::{ExtensionAliasesV3, ExtensionName, PluginCreateError, ZarrVersion};
@@ -54,12 +54,18 @@ pub(crate) fn register() {
 /// zarrs hands a filter the fill value that the filter before it converted,
 /// which is another one if that filter's stored type cannot hold it.
 ///
-/// Right as long as zarrs supports no codec that changes the fill value for the
-/// filters after it, as zarr-python's `scale_offset` and `cast_value` do.
+/// `scale_offset` changes the fill value for the filters after it, here and in
+/// zarr-python, so the array's own is wrong for them. In a chain with one of
+/// those, a filter takes what zarrs hands it: that is right for the only
+/// filter of this kind. With two, one may have converted it before
+/// `scale_offset` did, or after, so they fail instead (`Unknown`).
 #[derive(Clone, Debug)]
-struct ArrayFillValue {
-    element: ElementType,
-    value: FillValue,
+enum ArrayFillValue {
+    Known {
+        element: ElementType,
+        value: FillValue,
+    },
+    Unknown,
 }
 
 impl ArrayFillValue {
@@ -71,8 +77,57 @@ impl ArrayFillValue {
             return None;
         }
         let element = element_type(array.data_type()).ok()?;
-        let value = array.fill_value().clone();
-        Some(CodecSpecificOptions::default().with_option(Self { element, value }))
+        let filters = Filters::of(array.metadata());
+        let option = match (filters.scale_offset, filters.fixed_scale_offset) {
+            (0, _) => Self::Known {
+                element,
+                value: array.fill_value().clone(),
+            },
+            (_, 0 | 1) => return None,
+            _ => Self::Unknown,
+        };
+        Some(CodecSpecificOptions::default().with_option(option))
+    }
+}
+
+/// How many filters of each kind the codecs of an array hold, those within
+/// its shards included.
+#[derive(Default)]
+struct Filters {
+    scale_offset: usize,
+    fixed_scale_offset: usize,
+}
+
+impl Filters {
+    fn of(metadata: &ArrayMetadata) -> Self {
+        let mut filters = Self::default();
+        if let ArrayMetadata::V3(metadata) = metadata {
+            for codec in &metadata.codecs {
+                filters.count(codec.name());
+                let inner = codec.configuration().and_then(|x| x.get("codecs"));
+                filters.count_inner(inner);
+            }
+        }
+        filters
+    }
+
+    /// `codecs` of a sharding codec's configuration: each a name, or an object
+    /// with one.
+    fn count_inner(&mut self, codecs: Option<&serde_json::Value>) {
+        for codec in codecs.and_then(|x| x.as_array()).into_iter().flatten() {
+            if let Some(name) = codec.as_str().or_else(|| codec["name"].as_str()) {
+                self.count(name);
+            }
+            self.count_inner(codec.pointer("/configuration/codecs"));
+        }
+    }
+
+    fn count(&mut self, name: &str) {
+        if name == crate::scale_offset::NAME {
+            self.scale_offset += 1;
+        } else if FixedScaleOffsetCodec::matches_name_v3(name) {
+            self.fixed_scale_offset += 1;
+        }
     }
 }
 
@@ -287,7 +342,13 @@ impl ArrayToArrayCodecTraits for NativeFixedScaleOffset {
     ) -> Result<FillValue, CodecError> {
         let encoded = self.encoded_type(data_type)?;
         let (from, value) = match &self.array_fill_value {
-            Some(array) => (array.element, &array.value),
+            Some(ArrayFillValue::Known { element, value }) => (*element, value),
+            Some(ArrayFillValue::Unknown) => {
+                return Err(CodecError::Other(format!(
+                    "{NAME}: the fill value of an array with two of these filters and a \
+                     scale_offset is not supported with shards"
+                )));
+            }
             None => (self.decoded, fill_value),
         };
         fill_value_as(encoded, from, value.as_ne_bytes())

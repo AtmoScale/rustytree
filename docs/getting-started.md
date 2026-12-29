@@ -399,6 +399,39 @@ URL when you name the version
 `tag=` and `snapshot_id=` raise `ValueError` with a session, which already
 reads one version; `branch=` is ignored there.
 
+### GRIB files
+
+Some Icechunk repositories hold no values of their own: each chunk is a
+message of a GRIB file in another bucket, a virtual chunk with the codec
+`gribberish`. rustytree decodes them itself, so the Python package gribberish,
+which `engine="zarr"` needs, does not have to be installed. The session has to
+authorize the bucket of the files, here NOAA's of the GFS model, for a
+repository published by [dynamical.org](https://dynamical.org):
+
+```python
+import icechunk
+import xarray as xr
+
+storage = icechunk.s3_storage(
+    bucket="dynamical-noaa-gfs",
+    prefix="noaa-gfs-analysis-virtual/v0.1.0.icechunk",
+    region="us-west-2",
+    anonymous=True,
+)
+credentials = icechunk.containers_credentials(
+    {"s3://noaa-gfs-bdp-pds/": icechunk.s3_anonymous_credentials()}
+)
+repo = icechunk.Repository.open(storage, authorize_virtual_chunk_access=credentials)
+session = repo.readonly_session("main")
+
+tree = xr.open_datatree(session.store, engine="rustytree")
+tree["pressure_level/temperature"].isel(time=0, pressure_level=0).load()
+```
+
+Without the credentials the repository opens as well, but a read of a GRIB
+array fails. Each message is one chunk and is decoded whole, also for a read of
+one point.
+
 ### Session bytes
 
 The serialized session `bytes` are passed as they are. icechunk has no public

@@ -65,6 +65,9 @@ dev = [
     # Writes the `numcodecs.pcodec` arrays of `tests/test_pcodec.py`, which
     # skips without it. Reading them with rustytree does not need it.
     "pcodec>=1,<2",
+    # The Python side of the `gribberish` codec, with which `engine="zarr"` reads
+    # the GRIB chunks of `tests/test_grib.py`. rustytree itself does not need it.
+    "gribberish>=1.13.1",
     # The `icechunk` extra above, so the range is written once.
     "rustytree-xarray[icechunk]",
     # Pin ruff's minor so local dev and the CI `lint` job agree on formatting
