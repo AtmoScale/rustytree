@@ -11,6 +11,12 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ## [Unreleased]
 
+### Changed
+
+- The ERA5 demo notebook, `docs/demos/demo_era5.ipynb`, asks for rustytree 0.10.0,
+  the first release that reads this store, and its saved outputs are from that
+  release ([#339]). No behavior change.
+
 ## [0.10.0] - 2026-12-29
 
 A minor release: rustytree now reads GRIB and pcodec chunks, opens large
@@ -3847,3 +3853,4 @@ below.
 [#336]: https://github.com/AtmoScale/rustytree/pull/336
 [#337]: https://github.com/AtmoScale/rustytree/pull/337
 [#338]: https://github.com/AtmoScale/rustytree/pull/338
+[#339]: https://github.com/AtmoScale/rustytree/pull/339
