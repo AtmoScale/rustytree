@@ -51,14 +51,18 @@ const CODECS: &str = "codecs";
 /// shard index.
 const INDEX_CODECS: &str = "index_codecs";
 
+/// The key of its configuration that holds the path of the array.
+const PATH: &str = "path";
+
 /// The key of its configuration that holds the metadata zarr-python makes
 /// them from, as a JSON string.
 const DOCUMENT: &str = "document";
 
 zarrs::plugin::impl_extension_aliases!(PythonCodecs, v3: NAME);
 
-/// Make zarrs create [`PythonCodecs`]. Once per process.
-pub(crate) fn register() {
+/// Make zarrs create [`PythonCodecs`]. Once per process, before the first
+/// array that needs it.
+fn register() {
     static REGISTERED: Once = Once::new();
     REGISTERED.call_once(|| {
         register_codec_v3(CodecRuntimePluginV3::new(|name: &str| name == NAME, create));
@@ -66,12 +70,16 @@ pub(crate) fn register() {
 }
 
 fn create(metadata: &MetadataV3) -> Result<Codec, PluginCreateError> {
-    let document = metadata
-        .configuration()
-        .and_then(|configuration| configuration.get(DOCUMENT)?.as_str())
-        .ok_or_else(|| PluginCreateError::from("no array metadata for zarr-python"))?;
+    let text = |key: &str| {
+        metadata
+            .configuration()
+            .and_then(|configuration| configuration.get(key)?.as_str())
+            .map(str::to_owned)
+            .ok_or_else(|| PluginCreateError::from(format!("{NAME} has no {key}")))
+    };
     Ok(Codec::ArrayToBytes(Arc::new(PythonCodecs {
-        document: document.to_owned(),
+        path: text(PATH)?,
+        document: text(DOCUMENT)?,
         decoder: PyOnceLock::new(),
     })))
 }
@@ -151,12 +159,13 @@ fn with_inner_codecs(codec: &MetadataV3, codecs: &[MetadataV3]) -> Option<Metada
 
 /// `metadata` with [`PythonCodecs`] in the place of each codec chain that
 /// holds a codec zarrs does not know; most often `metadata` as it is. Every
-/// array has to be made from what this returns.
-pub(crate) fn with_python_codecs(metadata: ArrayMetadata) -> ArrayMetadata {
+/// array has to be made from what this returns. `path` is the array's, for the
+/// errors of its reads.
+pub(crate) fn with_python_codecs(metadata: ArrayMetadata, path: &str) -> ArrayMetadata {
     let ArrayMetadata::V3(mut metadata) = metadata else {
         return metadata;
     };
-    if let Some(codecs) = replaced(&metadata) {
+    if let Some(codecs) = replaced(&metadata, path) {
         metadata.codecs = codecs;
     }
     ArrayMetadata::V3(metadata)
@@ -164,21 +173,21 @@ pub(crate) fn with_python_codecs(metadata: ArrayMetadata) -> ArrayMetadata {
 
 /// The codecs [`with_python_codecs`] gives `metadata`, when they are not its
 /// own.
-fn replaced(metadata: &ArrayMetadataV3) -> Option<Vec<MetadataV3>> {
+fn replaced(metadata: &ArrayMetadataV3, path: &str) -> Option<Vec<MetadataV3>> {
     if metadata.codecs.iter().all(zarrs_can_make) {
         return None;
     }
-    if let Some(sharding) = with_inner_codecs_replaced(metadata) {
+    if let Some(sharding) = with_inner_codecs_replaced(metadata, path) {
         return Some(vec![sharding]);
     }
-    Some(vec![python_codecs(metadata)?])
+    Some(vec![python_codecs(metadata, path)?])
 }
 
 /// The sharding codec of `metadata` with only the codecs within its shards
 /// replaced, when zarrs can still read its shards. `None` for shards with
 /// another codec around them: a filter before the sharding codec can change
 /// the dtype its inner codecs get, and every read takes whole shards anyway.
-fn with_inner_codecs_replaced(metadata: &ArrayMetadataV3) -> Option<MetadataV3> {
+fn with_inner_codecs_replaced(metadata: &ArrayMetadataV3, path: &str) -> Option<MetadataV3> {
     let [sharding] = metadata.codecs.as_slice() else {
         return None;
     };
@@ -195,11 +204,11 @@ fn with_inner_codecs_replaced(metadata: &ArrayMetadataV3) -> Option<MetadataV3> 
         serde_json::Map::from_iter([("chunk_shape".to_owned(), inner_shape)]),
     );
     inner.codecs = inner_codecs(sharding)?;
-    with_inner_codecs(sharding, &replaced(&inner)?)
+    with_inner_codecs(sharding, &replaced(&inner, path)?)
 }
 
 /// [`PythonCodecs`] for the codecs of `metadata`.
-fn python_codecs(metadata: &ArrayMetadataV3) -> Option<MetadataV3> {
+fn python_codecs(metadata: &ArrayMetadataV3, path: &str) -> Option<MetadataV3> {
     let mut document: serde_json::Map<String, Value> =
         serde_json::from_str(&codec_metadata_json(metadata).ok()?).ok()?;
     // zarr-python shows each codec the array's shape and chunk grid. A grid
@@ -212,7 +221,9 @@ fn python_codecs(metadata: &ArrayMetadataV3) -> Option<MetadataV3> {
             serde_json::to_value(&metadata.chunk_grid).ok()?,
         );
     }
+    register();
     let configuration = serde_json::Map::from_iter([
+        (PATH.to_owned(), path.into()),
         (
             CODECS.to_owned(),
             serde_json::to_value(&metadata.codecs).ok()?,
@@ -244,6 +255,8 @@ pub(crate) fn stored_codecs(codecs: &[MetadataV3]) -> Cow<'_, [MetadataV3]> {
 
 /// A codec chain that zarr-python decodes, whole chunk by whole chunk.
 struct PythonCodecs {
+    /// The path of the array.
+    path: String,
     /// Zarr v3 metadata of an array with these codecs, for zarr-python.
     document: String,
     /// The `ChunkDecoder` of `rustytree._python_codecs`, made by the first
@@ -255,6 +268,7 @@ struct PythonCodecs {
 impl std::fmt::Debug for PythonCodecs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PythonCodecs")
+            .field("path", &self.path)
             .field("document", &self.document)
             .finish_non_exhaustive()
     }
@@ -372,7 +386,7 @@ impl ArrayToBytesCodecTraits for PythonCodecs {
         // thread can take it. `None`: Python is shutting down.
         let (bytes, offsets) = Python::try_attach(|py| {
             self.decode_in_python(py, &bytes, shape).map_err(|err| {
-                let message = err.to_string();
+                let message = format!("array {}: {err}", self.path);
                 // Last: anything that runs Python code would raise it here.
                 if err.is_instance_of::<PyKeyboardInterrupt>(py) {
                     interrupt_again(py);

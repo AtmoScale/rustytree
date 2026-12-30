@@ -214,7 +214,9 @@ def test_a_codec_nobody_has_fails_the_read_alone(
     np.testing.assert_array_equal(tree["plain/v"][:40], VALUES[:40])
     array = tree["custom/v"]
     assert (array.shape, array.dtype, array.dims) == (VALUES.shape, VALUES.dtype, ("t", "x"))
-    with pytest.raises(ValueError, match=r"no decoder of its own.*UnknownCodecError.*demo-"):
+    with pytest.raises(
+        ValueError, match=r"array /custom/v: .*no decoder of its own.*UnknownCodecError.*demo-"
+    ):
         _ = array[:10].values
 
 
@@ -328,7 +330,7 @@ def test_a_failing_codec_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         raise OSError("a damaged chunk")
 
     monkeypatch.setattr(FlipBytes, "_decode_single", fail)
-    with pytest.raises(ValueError, match="a damaged chunk"):
+    with pytest.raises(ValueError, match="array /custom/v: OSError: a damaged chunk"):
         _ = array[:20].values
 
     async def nothing(self: Any, data: Any, spec: Any) -> Any:

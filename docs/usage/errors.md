@@ -166,7 +166,7 @@ What that error quotes from the state is `<redacted>`, by the rule of the sessio
 
 **Condition:** A read of an array with a codec that neither rustytree nor zarr-python has, or that only zarr-python has when the package `zarr` is not installed.
 
-**Error:** `ValueError: zarrs read failed: ...`, naming the codecs of the array. The open succeeds and every other array can be read. With the default indexes, a dimension coordinate with such a codec raises at open, because the index needs its values: name it in `drop_variables`.
+**Error:** `ValueError: zarrs read failed: ...`, naming the array and its codecs. The open succeeds and every other array can be read. With the default indexes, a dimension coordinate with such a codec raises at open, because the index needs its values: name it in `drop_variables`.
 
 Install or import the package that has the codec, or register it with `zarr.registry.register_codec`, then read again. The tree does not have to be opened again. See [Codecs that only Python has](../getting-started.md#codecs-that-only-python-has).
 

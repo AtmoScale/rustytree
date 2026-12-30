@@ -523,7 +523,6 @@ fn rustytree(m: &Bound<'_, PyModule>) -> PyResult<()> {
     logging::init_from_env();
     fixed_scale_offset::register();
     pcodec::register();
-    python_codecs::register();
     scale_offset::register();
     transpose::register();
     m.add("ICECHUNK_VERSION", ICECHUNK_VERSION)?;
