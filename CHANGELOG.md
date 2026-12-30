@@ -11,6 +11,13 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
+A minor release: an array whose codec only Python has no longer stops the open
+of a tree, and the linked Icechunk is 2.6.1, with a security fix. One change
+can affect existing code: an unknown codec marked `must_understand: false` was
+skipped on a read and is now applied, as `engine="zarr"` does ([#341]).
+
 ### Added
 
 - Arrays with a codec that only Python has now open and read ([#341], #340).
@@ -27,6 +34,23 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 - The ERA5 demo notebook, `docs/demos/demo_era5.ipynb`, asks for rustytree 0.10.0,
   the first release that reads this store, and its saved outputs are from that
   release ([#339]). No behavior change.
+- rustytree links Icechunk 2.6.1 ([#342]), up from 2.6.0, and `object_store`
+  0.14.3, which it needs, up from 0.14.1. On a plain `s3://` store, a read whose
+  answer is shorter or longer than the range asked for is now an error. The
+  supported Python package stays `icechunk>=2.5,<2.7`.
+
+### Security
+
+- Fewer log lines show the values of custom S3 headers
+  (`icechunk.s3_storage(headers=...)`, `read_headers=`, `write_headers=`) when
+  `RUSTYTREE_LOG` or `ICECHUNK_LOG` names an AWS crate ([#342]). Icechunk's own
+  context, which every such line can carry, no longer holds them: a fix of
+  Icechunk 2.6.1
+  ([GHSA-64qc-28jg-2f8x](https://github.com/earth-mover/icechunk/security/advisories/GHSA-64qc-28jg-2f8x)).
+  `aws_smithy_runtime=trace` and `aws_sigv4=trace` still print them with the
+  request, so do not share that output.
+  The Icechunk Python package has its own copy of that code: to get the fix
+  there too, upgrade it to 2.6.1.
 
 ## [0.10.0] - 2026-12-29
 
@@ -3658,7 +3682,8 @@ below.
   intentionally not normalized — relative-vs-absolute glob
   semantics differ in `PurePosixPath.match`.
 
-[Unreleased]: https://github.com/AtmoScale/rustytree/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/AtmoScale/rustytree/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/AtmoScale/rustytree/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/AtmoScale/rustytree/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/AtmoScale/rustytree/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/AtmoScale/rustytree/compare/v0.7.0...v0.8.0
@@ -3866,3 +3891,4 @@ below.
 [#338]: https://github.com/AtmoScale/rustytree/pull/338
 [#339]: https://github.com/AtmoScale/rustytree/pull/339
 [#341]: https://github.com/AtmoScale/rustytree/pull/341
+[#342]: https://github.com/AtmoScale/rustytree/pull/342

@@ -1,6 +1,6 @@
 [package]
 name = "rustytree"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -83,7 +83,7 @@ gribberish = { version = "1.13.1", features = ["zarrs"] }
 # icechunk `Session` as `AsyncReadableListableStorageTraits` so the walk
 # code stays polymorphic: the same `open_single` runs against either an
 # icechunk session or a vanilla object_store-backed store.
-icechunk = "=2.6.0"
+icechunk = "=2.6.1"
 zarrs_icechunk = "0.9"
 
 # msgpack codec — the same one icechunk's `Session::{as,from}_bytes` use. We use

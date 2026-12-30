@@ -204,7 +204,7 @@ fn open_error(
         ) => version_not_found(version, location),
         // A version-1 repository has no list of its snapshots: it fetches
         // the snapshot asked for, and a missing one is a missing object.
-        // (icechunk 2.6.0 declares `SnapshotNotFound` and never builds it.)
+        // (icechunk 2.6.1 declares `SnapshotNotFound` and never builds it.)
         RepositoryErrorKind::StorageError(StorageErrorKind::ObjectNotFound)
             if matches!(version, VersionInfo::SnapshotId(_)) && step == OpenStep::Session =>
         {
@@ -486,7 +486,7 @@ fn session_at(repository: &LiveRepository, snapshot_id: SnapshotId) -> Session {
 /// `max_total_refs` chunk references. By default they are the small manifests
 /// of arrays named like coordinates.
 ///
-/// A copy of icechunk 2.6.0's private `Repository::preload_manifests`. The
+/// A copy of icechunk 2.6.1's private `Repository::preload_manifests`. The
 /// stub tests of `tests/test_icechunk_url.py` compare its requests with
 /// icechunk's; compare the code by hand on an icechunk bump
 /// (`docs/contributing.md`, "Bumping icechunk").
