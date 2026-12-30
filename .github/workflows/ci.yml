@@ -21,6 +21,15 @@ env:
   # smaller target dir and caches, and backtraces still show file and line.
   # CI only; local builds keep Cargo's default.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # Each full pytest run is split over two machines. Part 1 runs these files,
+  # about half of the suite's time; part 2 runs every other file, so a new
+  # test file always runs. pytest fails if a file listed here does not exist.
+  PYTEST_PART_1: >-
+    tests/test_whole_shard_reads.py
+    tests/test_icechunk_url.py
+    tests/test_lazy_index.py
+    tests/test_consolidated_metadata.py
+    tests/test_logging.py
 
 jobs:
   # Python lint + format gate. Fast and dependency-free (ruff is a standalone
@@ -88,14 +97,16 @@ jobs:
   # because PyO3 cdylibs are interpreter-specific. It does not wait for the
   # cargo job: the two run side by side.
   #
-  # The steps marked with `&name` are reused by the no-cftime job below.
+  # The steps marked with `&name` are reused by the jobs below. The required
+  # check is the `python-required` job, which needs both parts of this one.
   python:
-    name: pytest (Python ${{ matrix.python-version }})
+    name: pytest part ${{ matrix.part }} of 2 (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.14"]
+        python-version: ["3.12"]
+        part: [1, 2]
     steps:
       - *checkout
       - *install-rust
@@ -104,13 +115,16 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - &rust-cache-save
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # One cache per exact Python version (see the cargo job for why
           # the patch release matters). `shared-key` instead of `key` leaves
           # the job id out of the cache key, so the no-cftime job can
           # restore the 3.12 cell's cache.
           shared-key: py-${{ steps.python.outputs.python-version }}
+          # Both parts build the same thing, so one of them saves it.
+          save-if: ${{ matrix.part == 1 }}
       - &setup-uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - &venv
@@ -130,14 +144,54 @@ jobs:
         name: Build extension (maturin develop)
         run: .venv/bin/maturin develop
       # Record the runner's shape: logical CPUs, then physical cores.
-      - name: CPU count
+      - &cpu-count
+        name: CPU count
         run: .venv/bin/python -c "import os, psutil; print(os.cpu_count(), psutil.cpu_count(logical=False))"
       # `-n logical`: one worker per logical CPU. Hosted runners report 4
       # logical CPUs on 2 physical cores (printed above); `-n auto` counts
       # physical cores when psutil is installed (it comes with distributed),
       # so it would start only 2 workers. `logical` follows the runner size.
-      - name: pytest
-        run: .venv/bin/pytest tests/ -v -n logical
+      - &pytest-part
+        name: pytest
+        run: |
+          if [ "${{ matrix.part }}" = 1 ]; then
+            .venv/bin/pytest $PYTEST_PART_1 -v -n logical
+          else
+            .venv/bin/pytest tests/ $(printf -- '--ignore=%s ' $PYTEST_PART_1) -v -n logical
+          fi
+
+  # The check that branch protection requires, under the name it requires:
+  # green only if both parts of the python job are. `always()` because a
+  # skipped job would count as passed.
+  python-required:
+    name: pytest (Python 3.12)
+    needs: python
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.python.result }}" = success
+
+  # The same on the newest supported Python. It is not a required check, so it
+  # is a job of its own instead of a cell of the python job.
+  python-newest:
+    name: pytest part ${{ matrix.part }} of 2 (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.14"]
+        part: [1, 2]
+    steps:
+      - *checkout
+      - *install-rust
+      - *setup-python
+      - *rust-cache-save
+      - *setup-uv
+      - *venv
+      - *dev-extras
+      - *maturin-develop
+      - *cpu-count
+      - *pytest-part
 
   # `cftime` comes with the dev extra, so the python job skips the tests of
   # CF time decoding without it. This job reruns the files that hold them
@@ -180,14 +234,15 @@ jobs:
   # The jobs above install the newest Python icechunk that the `icechunk`
   # extra in pyproject.toml allows. This one runs the whole suite on the oldest
   # one, since the session bytes are icechunk's own format and can change
-  # between versions. It is not a required check. The one-entry matrix is for
-  # the shared steps, as in the job above.
+  # between versions. It is not a required check.
   python-oldest-icechunk:
-    name: pytest with the oldest icechunk (Python ${{ matrix.python-version }})
+    name: pytest with the oldest icechunk, part ${{ matrix.part }} of 2 (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.12"]
+        part: [1, 2]
     steps:
       - *checkout
       - *install-rust
@@ -205,5 +260,4 @@ jobs:
       # when the two differ.
       - name: Install the oldest icechunk
         run: uv pip install --python .venv/bin/python "icechunk==2.5.0"
-      - name: pytest
-        run: .venv/bin/pytest tests/ -v -n logical
+      - *pytest-part
