@@ -43,6 +43,7 @@ use crate::chunk_tasks::{
 };
 use crate::dtype_dispatch::for_each_supported_dtype;
 use crate::positions::Run;
+use crate::python_codecs::stored_codecs;
 use crate::shards::{
     AxisSelection, RANGE_CONCURRENCY, ShardIndex, Shards, coalesce, out_of_bounds, row_major,
     with_cells,
@@ -3089,12 +3090,13 @@ pub(crate) fn zarrs_dtype_zarr_name(dtype: &DataType) -> String {
 }
 
 /// The codec name zarr-python and zarrs give the sharding codec.
-const SHARDING_CODEC: &str = "sharding_indexed";
+pub(crate) const SHARDING_CODEC: &str = "sharding_indexed";
 
 /// The part of an array's metadata that decides its codec keys in xarray's
 /// `encoding` (`compressors`, `filters`, `serializer`, `shards`,
 /// `fill_value`, and `chunks` when sharded), as a JSON string of Zarr v3
-/// array metadata that zarr-python's `ArrayV3Metadata.from_dict` accepts.
+/// array metadata that zarr-python's `ArrayV3Metadata.from_dict` accepts. The
+/// codecs are the store's own ([`stored_codecs`]).
 ///
 /// Attributes and dimension names are left out, the shape is zeroed and the
 /// chunk grid is a placeholder ([`placeholder_chunk_grid`]). So arrays that
@@ -3109,6 +3111,7 @@ const SHARDING_CODEC: &str = "sharding_indexed";
 /// two strings; both describe the same codecs, and the setup is parsed once
 /// per string.
 pub(crate) fn codec_metadata_json(metadata: &ArrayMetadataV3) -> serde_json::Result<String> {
+    let codecs = stored_codecs(&metadata.codecs);
     let mut out = serde_json::Map::new();
     out.insert("zarr_format".into(), 3.into());
     out.insert("node_type".into(), "array".into());
@@ -3117,7 +3120,10 @@ pub(crate) fn codec_metadata_json(metadata: &ArrayMetadataV3) -> serde_json::Res
         "data_type".into(),
         serde_json::to_value(&metadata.data_type)?,
     );
-    out.insert("chunk_grid".into(), placeholder_chunk_grid(metadata)?);
+    out.insert(
+        "chunk_grid".into(),
+        placeholder_chunk_grid(metadata, &codecs)?,
+    );
     out.insert(
         "chunk_key_encoding".into(),
         named_object(&metadata.chunk_key_encoding)?,
@@ -3126,7 +3132,7 @@ pub(crate) fn codec_metadata_json(metadata: &ArrayMetadataV3) -> serde_json::Res
         "fill_value".into(),
         serde_json::to_value(&metadata.fill_value)?,
     );
-    out.insert("codecs".into(), named_objects(&metadata.codecs)?);
+    out.insert("codecs".into(), named_objects(&codecs)?);
     if !metadata.storage_transformers.is_empty() {
         out.insert(
             "storage_transformers".into(),
@@ -3148,8 +3154,13 @@ pub(crate) fn codec_metadata_json(metadata: &ArrayMetadataV3) -> serde_json::Res
 ///   (the outermost one, if they nest), a shard of one inner chunk. The
 ///   Python side replaces the `shards` that gives by the array's own shard
 ///   sizes (`VarMeta::chunk_sizes`).
-fn placeholder_chunk_grid(metadata: &ArrayMetadataV3) -> serde_json::Result<serde_json::Value> {
-    let sharding = metadata.codecs.iter().find(|c| c.name() == SHARDING_CODEC);
+///
+/// `codecs` are the array's as its store has them ([`stored_codecs`]).
+fn placeholder_chunk_grid(
+    metadata: &ArrayMetadataV3,
+    codecs: &[MetadataV3],
+) -> serde_json::Result<serde_json::Value> {
+    let sharding = codecs.iter().find(|c| c.name() == SHARDING_CODEC);
     if sharding.is_some() && metadata.chunk_grid.name() == "regular" {
         return named_object(&metadata.chunk_grid);
     }

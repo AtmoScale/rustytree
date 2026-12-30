@@ -58,6 +58,7 @@ use crate::node_location::{
     At, Children, Consolidated, Cover, KnownChild, MAP_ROOT, Root, child_nodes, child_path,
     listed_child_nodes, locate, parsed, read_root,
 };
+use crate::python_codecs::with_python_codecs;
 use crate::store::WalkSource;
 
 /// Cap on element count for eager pre-fetching numeric vars. Coords
@@ -1427,13 +1428,14 @@ fn clone_attrs(
 }
 
 /// The array at `at` of `store` with `metadata`, whose filters know its fill
-/// value ([`with_fill_value`]).
+/// value ([`with_fill_value`]), and whose chunks zarr-python decodes when
+/// zarrs lacks one of its codecs ([`with_python_codecs`]).
 fn new_array(
     store: AsyncReadableListableStorage,
     at: &str,
     metadata: ArrayMetadata,
 ) -> std::result::Result<Array<dyn AsyncReadableListableStorageTraits>, ArrayCreateError> {
-    Array::new_with_metadata(store, at, metadata).map(with_fill_value)
+    Array::new_with_metadata(store, at, with_python_codecs(metadata)).map(with_fill_value)
 }
 
 /// Build one array from `metadata`, which its group's listing read from the

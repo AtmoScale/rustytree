@@ -38,6 +38,7 @@ mod positions;
 // can resolve arraylake/Earthmover credential fetchers. Declaring the module is
 // what compiles those registrations into the cdylib. See the module docs.
 mod py_credentials;
+mod python_codecs;
 mod redacted_store;
 mod runtime;
 mod scale_offset;
@@ -522,6 +523,7 @@ fn rustytree(m: &Bound<'_, PyModule>) -> PyResult<()> {
     logging::init_from_env();
     fixed_scale_offset::register();
     pcodec::register();
+    python_codecs::register();
     scale_offset::register();
     transpose::register();
     m.add("ICECHUNK_VERSION", ICECHUNK_VERSION)?;

@@ -379,6 +379,7 @@ rustytree/
 │   ├── error.rs              # RustytreeError (thiserror) + impl From → PyErr
 │   ├── fixed_scale_offset.rs # numcodecs.fixedscaleoffset, as numcodecs decodes it
 │   ├── pcodec.rs             # numcodecs.pcodec, with the settings numcodecs writes
+│   ├── python_codecs.rs      # codecs zarrs lacks, decoded with zarr-python
 │   ├── scale_offset.rs       # scale_offset filter of Zarr v3, which zarrs lacks
 │   ├── transpose.rs          # transpose codec of fixed-size dtypes, decoded in tiles
 │   └── test_support.rs       # Helpers shared by the unit tests
@@ -388,6 +389,7 @@ rustytree/
 │   ├── _decode_plan.py       # per-open decode plans (one decode per group layout)
 │   ├── _gc_pause.py          # garbage collector off while a tree is built
 │   ├── _indexed_tree.py      # lets xarray's default-index pass return at once
+│   ├── _python_codecs.py     # decodes a chunk with zarr-python (python_codecs.rs)
 │   ├── _index.py             # LazyIndex (lazy_indexes=True) and to_pandas_indexes
 │   └── _array.py             # RustyBackendArray (xarray BackendArray adapter)
 ├── tests/
@@ -1543,8 +1545,9 @@ store does.
   made of the fill value, so `with_fill_value` gives every filter of a sharded
   array the array's fill value when the array is made from its metadata. An
   array with a filter that zarrs is built without (`astype`, `delta`,
-  `quantize` and `bitround` of numcodecs, `cast_value`) fails to open, and its
-  group with it, alone or in a chain. And zarrs appends
+  `quantize` and `bitround` of numcodecs, `cast_value`) is decoded by
+  zarr-python, alone or in a chain (*Codecs that only Python has*, below). And
+  zarrs appends
   the decoded elements to a `Vec` one at a time, which is not vectorized. The
   filter's `dtype` and `astype` may also be spelled as names (#302): zarr-python
   writes `float32` where `dtype` was left out, and zarrs knows only type
@@ -1590,11 +1593,30 @@ store does.
 
   *`gribberish`*. Each chunk is one GRIB message. The crate `gribberish` holds
   the codec and registers it with zarrs at link time (`use gribberish as _;` in
-  `src/lib.rs`). It is not optional: zarrs makes the codecs of every array when
-  a group is opened, so without it one GRIB array fails the whole open, and a
-  codec of a Python package cannot be handed to zarrs. It decodes a chunk whole,
+  `src/lib.rs`). Without it zarr-python would decode these arrays, slower and
+  only with the Python package gribberish installed. It decodes a chunk whole,
   on one thread. An array of an integer dtype, which zarr-python casts to, opens
   and raises on a read.
+
+  *Codecs that only Python has* (#340). zarrs makes the codecs of every array
+  when a group is opened, so one codec it does not know failed the whole open.
+  `src/python_codecs.rs` looks at the codec names first, and puts a codec of its
+  own in the place of a chain that holds an unknown one. That codec makes nothing
+  at open. At the first read of the array it has zarr-python make the codecs
+  (`_python_codecs.py`), and hands it each chunk, fetched by Rust. A chain goes to
+  zarr-python whole, also when only one codec is unknown: zarrs has to know
+  whether a codec is a filter, a serializer or a compressor, and which dtype a
+  filter leaves, and only the Python class says so. The codecs within a shard
+  are a chain of their own, so zarrs still reads a shard whose inner codecs are
+  unknown, and a read of a part of it fetches only the inner chunks it needs. An
+  unknown codec before or after the sharding codec, or for the shard index, makes
+  each read take whole shards. A decode runs on zarr-python's event loop thread
+  while the Rust thread waits without the GIL, so these reads are as parallel as
+  zarr-python makes its codec. `codec_metadata` and `sig` hold the stored codecs,
+  so `encoding` is as with `engine="zarr"`. An unknown codec marked
+  `must_understand: false` goes to zarr-python too, which does not look at the
+  mark, where zarrs would skip it. A codec zarrs knows with a
+  configuration it does not take still fails the open.
 
   *`transpose`* (#288). `src/transpose.rs` is registered in the same way and
   replaces zarrs's decode of a fixed-size dtype. zarrs 0.23.15 copies a chunk

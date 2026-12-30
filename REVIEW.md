@@ -39,7 +39,7 @@ Write it only after the review was done. The check sees the line, not the review
 
 ## What failure looks like here
 
-**Read correctness (`src/array.rs`, `src/shards.rs`, `src/positions.rs`, `src/chunk_tasks.rs`, `src/dtype_dispatch.rs`, `src/fixed_scale_offset.rs`, `python/rustytree/_array.py`)**: *a read returns different data than `engine="zarr"`.*
+**Read correctness (`src/array.rs`, `src/shards.rs`, `src/positions.rs`, `src/chunk_tasks.rs`, `src/dtype_dispatch.rs`, `src/fixed_scale_offset.rs`, `src/python_codecs.rs`, `python/rustytree/_array.py`, `python/rustytree/_python_codecs.py`)**: *a read returns different data than `engine="zarr"`.*
 - Values, dtype or shape differ from `engine="zarr"` for the same store and selection: whole, cut, stepped, negative-step, integer-indexed, empty, 0-D.
 - A chunk, shard or inner chunk that was never written does not read as the fill value. Vanilla stores and Icechunk differ here: only Icechunk raises `ChunkNotFound` on a partial read of a missing chunk (#66), so a test on one store kind does not cover the other.
 - A dtype maps differently: big-endian, `bool`, fixed-width `<U`, variable-length `string` (NumPy `StringDType`, `"T"`).

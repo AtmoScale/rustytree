@@ -432,6 +432,19 @@ Without the credentials the repository opens as well, but a read of a GRIB
 array fails. Each message is one chunk and is decoded whole, also for a read of
 one point.
 
+### Codecs that only Python has
+
+rustytree decodes the usual codecs in Rust. For an array with any other codec, it
+uses the one zarr-python has: a codec of an installed package, or one that you
+registered with `zarr.registry.register_codec`. Every codec that `engine="zarr"`
+reads works, and there is nothing to set.
+
+- Only the arrays with such a codec are decoded in Python. Everything else in the
+  tree stays in Rust, and so do the open and the requests of every read.
+- When zarr-python does not have the codec either, the tree still opens. Reading
+  that array raises `ValueError` ([Errors](usage/errors.md#codec-that-is-not-available)).
+- On a `dask.distributed` cluster, the codec has to be available on the workers too.
+
 ### Session bytes
 
 The serialized session `bytes` are passed as they are. icechunk has no public
