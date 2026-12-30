@@ -22,6 +22,7 @@ import pickle
 import platform
 from itertools import pairwise
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -574,36 +575,54 @@ def test_fixedscaleoffset_chain_before_shards_within_shards(tmp_path: Path, dtyp
     _assert_equal_reads(actual, expected)
 
 
+@pytest.mark.parametrize("layout", _LAYOUTS)
 @pytest.mark.parametrize(
     "other",
     [
-        _numcodecs.AsType(encode_dtype="<i2", decode_dtype="<f4").to_dict(),
-        _numcodecs.Delta(dtype="<f4", astype="<i2").to_dict(),
-        _numcodecs.Quantize(digits=2, dtype="<f4").to_dict(),
-        _numcodecs.BitRound(keepbits=3).to_dict(),
-        # zarr-python needs another package, cast-value-rs, to make this one.
-        {"name": "cast_value", "configuration": {"data_type": "int16"}},
+        _numcodecs.AsType(encode_dtype="<i2", decode_dtype="<f4"),
+        _numcodecs.Delta(dtype="<f4", astype="<i2"),
+        _numcodecs.Quantize(digits=2, dtype="<f4"),
+        _numcodecs.BitRound(keepbits=3),
     ],
-    ids=lambda codec: codec["name"],
+    ids=lambda codec: codec.codec_name,
 )
-def test_fixedscaleoffset_chain_with_an_unsupported_filter(tmp_path: Path, other: dict) -> None:
-    """zarrs is built without these filters: the open fails and names the one.
-    ``cast_value`` changes the fill value for the filters
-    after it, which rustytree does not account for."""
+def test_fixedscaleoffset_chain_with_a_filter_zarrs_lacks(
+    tmp_path: Path, other: Any, layout: str
+) -> None:
+    """zarrs is built without these filters: zarr-python decodes the chain
+    (#340)."""
     path = tmp_path / "s.zarr"
-    zarr.create_group(store=str(path), zarr_format=3).create_array(
+    array = zarr.create_group(store=str(path), zarr_format=3).create_array(
         "v",
         shape=(80,),
         dtype="<i4",
-        filters=[_numcodecs.FixedScaleOffset(offset=0, scale=1, dtype="<i4", astype="<f4")],
+        filters=[
+            _numcodecs.FixedScaleOffset(offset=0, scale=1, dtype="<i4", astype="<f4"),
+            other,
+        ],
         fill_value=5,
-        **_LAYOUTS["before_shards"],
+        dimension_names=("x",),
+        **_LAYOUTS[layout],
     )
+    array[:] = np.arange(80)
+    _assert_equal_reads(*_open_both(path))
+
+
+def test_filter_whose_package_is_missing(tmp_path: Path) -> None:
+    """A codec class that cannot be made, here because its own package is not
+    installed, fails the read and not the open."""
+    path = tmp_path / "s.zarr"
+    array = zarr.create_group(store=str(path), zarr_format=3).create_array(
+        "v", shape=(8,), dtype="<i4"
+    )
+    array[:] = 1
     metadata = json.loads((path / "v/zarr.json").read_text())
-    metadata["codecs"].insert(1, other)
+    metadata["codecs"].insert(0, {"name": "cast_value", "configuration": {"data_type": "int16"}})
     (path / "v/zarr.json").write_text(json.dumps(metadata))
-    with pytest.raises(RuntimeError, match=f"open array /v: .*{other['name']}"):
-        xr.open_dataset(path, engine="rustytree")
+    array = xr.open_dataset(path, engine="rustytree")["v"]
+    assert array.shape == (8,)
+    with pytest.raises(ValueError, match="cast.value"):
+        _ = array.values
 
 
 @pytest.mark.parametrize(("offset", "scale"), [(0, 1), (273.15, 0.3), (-0.0, -1e-30), (0, 1e30)])

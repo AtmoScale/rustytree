@@ -2920,7 +2920,10 @@ impl ZarrsArrayHandle {
                 runtime
                     .block_on(read_output::<T>(&array, shards, &axes, points))
                     .map_err(|err| read_failed(&err))
-            })?;
+            })
+            // A Ctrl-C that a decode in Python took (`src/python_codecs.rs`)
+            // is raised again here, in the place of the failed read.
+            .map_err(|err| py.check_signals().err().unwrap_or(err))?;
             match output {
                 ReadOutput::Elements(elements) => PyArray1::from_vec(py, elements).into_bound_py_any(py),
                 // Every bit pattern of these dtypes is a value, so the decoded

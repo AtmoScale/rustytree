@@ -1395,8 +1395,8 @@ store does.
   is read. `_new_failed_codecs` imports zarr-python once per open, after the
   walk, if the tree has an array; where that fails, for any reason, the whole
   open goes without the keys. They are also left out of an array for which
-  zarr-python raises one of the errors an unknown codec, an unsupported chunk
-  grid or a changed API raises; the open remembers such a string and does not
+  zarr-python raises, for example for an unknown codec, an unsupported chunk
+  grid or a changed API; the open remembers such a string and does not
   parse it twice. Neither failure outlives the open, since an import of
   zarr-python in another thread can cause both for a moment, so the next open
   tries again (`docs/usage/times.md`, *Encoding*);

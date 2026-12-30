@@ -149,11 +149,9 @@ def _zarr_codec_encoding(codec_metadata: str) -> dict[str, Any] | None:
 
     The only use of zarr-python classes outside its public API is here. None
     when zarr-python is not importable, and when the parse or a property
-    raises one of the errors an unknown codec (``UnknownCodecError`` is a
-    ``ValueError``; older zarr-python raised ``KeyError``), an unsupported
-    chunk grid (``NotImplementedError``) or a
-    changed zarr-python API (``ImportError``, ``AttributeError``,
-    ``TypeError``) raises: the variable then gets no codec keys, as documented
+    raises: for an unknown codec, an unsupported chunk grid or a changed
+    zarr-python API. The class of a codec can raise anything, such as the
+    ``ImportError`` of one whose own package is missing (#340). The variable then gets no codec keys, as documented
     in ``docs/usage/times.md``. ``test_ordinary_codecs_are_described`` fails if
     that happens for an ordinary codec setup.
     """
@@ -177,7 +175,8 @@ def _zarr_codec_encoding(codec_metadata: str) -> dict[str, Any] | None:
         }
         if encoding["shards"] is not None:
             encoding["chunks"] = tuple(array.chunks)
-    except (AttributeError, KeyError, NotImplementedError, TypeError, ValueError):
+    except Exception:
+        logger.debug("zarr-python cannot describe %s", codec_metadata, exc_info=True)
         return None
     return encoding
 

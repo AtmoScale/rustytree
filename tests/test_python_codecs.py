@@ -107,6 +107,8 @@ def unregistered() -> Iterator[None]:
 
 VALUES = (np.arange(47 * 11).reshape(47, 11) / 10).astype("f4")
 
+_BYTES = [zarr.codecs.BytesCodec()]
+
 CHAINS: dict[str, dict[str, Any]] = {
     "compressor": {"compressors": [FlipBytes()]},
     "filter": {"filters": [AsInt16()]},
@@ -127,6 +129,30 @@ CHAINS: dict[str, dict[str, Any]] = {
         "chunks": (20, 8),
         "serializer": ShardingCodec(
             chunk_shape=(10, 4), index_codecs=[zarr.codecs.BytesCodec(), FlipBytes()]
+        ),
+        "compressors": None,
+    },
+    "in-shards-with-gzip-around": {
+        "chunks": (20, 8),
+        "serializer": ShardingCodec(chunk_shape=(10, 4), codecs=[*_BYTES, FlipBytes()]),
+        "compressors": [zarr.codecs.GzipCodec()],
+    },
+    "in-shards-with-transpose-before": {
+        "chunks": (20, 8),
+        "filters": [zarr.codecs.TransposeCodec(order=(1, 0))],
+        "serializer": ShardingCodec(chunk_shape=(4, 4), codecs=[*_BYTES, FlipBytes()]),
+        "compressors": None,
+    },
+    "in-shard-index-with-gzip-around": {
+        "chunks": (20, 8),
+        "serializer": ShardingCodec(chunk_shape=(10, 4), index_codecs=[*_BYTES, FlipBytes()]),
+        "compressors": [zarr.codecs.GzipCodec()],
+    },
+    "in-shards-of-shards": {
+        "chunks": (20, 8),
+        "serializer": ShardingCodec(
+            chunk_shape=(10, 4),
+            codecs=[ShardingCodec(chunk_shape=(5, 2), codecs=[*_BYTES, FlipBytes()])],
         ),
         "compressors": None,
     },
@@ -325,6 +351,48 @@ def test_a_wrong_shape_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(ColumnMajor, "_decode_single", short)
     with pytest.raises(ValueError, match=r"shape \(9, 4\), expected \(10, 4\)"):
         _ = array[:10].values
+
+
+def test_interrupt_of_a_one_chunk_read(tmp_path: Path) -> None:
+    """Ctrl-C while the reading thread waits for zarr-python is a
+    `KeyboardInterrupt`, not the `ValueError` of a failed decode."""
+    source, _ = write_store("vanilla", tmp_path, lambda root: _write(root, **CHAINS["compressor"]))
+    code = """
+import signal, sys, threading, time
+import xarray as xr
+from test_python_codecs import FlipBytes
+
+started = threading.Event()
+
+def slow(self, data, spec):
+    started.set()
+    time.sleep(2)
+    return data
+
+FlipBytes._flip = slow
+array = xr.open_datatree(sys.argv[1], engine="rustytree")["custom/v"]
+
+def interrupt():
+    started.wait()
+    time.sleep(0.2)
+    signal.raise_signal(signal.SIGINT)
+
+threading.Thread(target=interrupt).start()
+try:
+    array[:10, :4].load()
+except Exception as exc:
+    print("Exception", exc)
+except KeyboardInterrupt:
+    print("KeyboardInterrupt")
+"""
+    child = subprocess.run(
+        [sys.executable, "-c", code, source],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=Path(__file__).parent,
+    )
+    assert child.stdout == "KeyboardInterrupt\n", child.stdout + child.stderr
 
 
 def test_pickled_array(tmp_path: Path) -> None:

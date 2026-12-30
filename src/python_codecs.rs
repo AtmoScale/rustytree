@@ -22,9 +22,11 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, LazyLock, Once, RwLock};
 
 use numpy::PyReadonlyArray1;
+use pyo3::exceptions::PyKeyboardInterrupt;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyTuple};
+use serde_json::Value;
 use zarrs::array::codec::api::{
     ArrayBytes, ArrayBytesOffsets, ArrayBytesRaw, ArrayCodecTraits, ArrayToBytesCodecTraits,
     BytesRepresentation, Codec, CodecError, CodecMetadataOptions, CodecOptions,
@@ -44,6 +46,10 @@ const NAME: &str = "rustytree.python_codecs";
 
 /// The key of its configuration that holds the codecs it stands for.
 const CODECS: &str = "codecs";
+
+/// The key of a sharding codec's configuration that holds the codecs of the
+/// shard index.
+const INDEX_CODECS: &str = "index_codecs";
 
 /// The key of its configuration that holds the metadata zarr-python makes
 /// them from, as a JSON string.
@@ -93,20 +99,48 @@ fn zarrs_knows(name: &str) -> bool {
     known
 }
 
-/// Whether zarrs can make `codecs`, as far as their names say. One marked
+/// Whether zarrs can make `codec`, as far as the names say: its own, and
+/// those of the codecs within its shards and of their index. One marked
 /// `must_understand: false` counts too: zarrs would skip it, and read other
 /// values than zarr-python, which does not look at the mark.
-fn zarrs_knows_all(codecs: &[MetadataV3]) -> bool {
-    codecs.iter().all(|codec| zarrs_knows(codec.name()))
+fn zarrs_can_make(codec: &MetadataV3) -> bool {
+    zarrs_knows(codec.name())
+        && (codec.name() != SHARDING_CODEC
+            || codec.configuration().is_none_or(|configuration| {
+                [CODECS, INDEX_CODECS]
+                    .iter()
+                    .all(|key| all_known(configuration.get(*key)))
+            }))
 }
 
-/// The codecs in `configuration` of a sharding codec under `key`.
-fn nested(codec: &MetadataV3, key: &str) -> Option<Vec<MetadataV3>> {
-    serde_json::from_value(codec.configuration()?.get(key)?.clone()).ok()
+/// [`zarrs_can_make`] for the codecs of a sharding codec's configuration:
+/// each a name, or an object with one. Read as they are, with no copy: this
+/// runs for every sharded array of an open.
+fn all_known(codecs: Option<&Value>) -> bool {
+    codecs
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .all(|codec| {
+            let Some(name) = codec.as_str().or_else(|| codec["name"].as_str()) else {
+                return true; // not a codec: zarrs says so
+            };
+            zarrs_knows(name)
+                && (name != SHARDING_CODEC
+                    || [CODECS, INDEX_CODECS]
+                        .iter()
+                        .all(|key| all_known(codec["configuration"].get(*key))))
+        })
+}
+
+/// The codecs in the configuration of `codec`: those within the shards of a
+/// sharding codec, or those [`PythonCodecs`] stands for.
+fn inner_codecs(codec: &MetadataV3) -> Option<Vec<MetadataV3>> {
+    serde_json::from_value(codec.configuration()?.get(CODECS)?.clone()).ok()
 }
 
 /// `codec`, a sharding codec, with `codecs` within its shards.
-fn with_nested(codec: &MetadataV3, codecs: &[MetadataV3]) -> Option<MetadataV3> {
+fn with_inner_codecs(codec: &MetadataV3, codecs: &[MetadataV3]) -> Option<MetadataV3> {
     let mut configuration: serde_json::Map<_, _> = (**codec.configuration()?).clone();
     configuration.insert(CODECS.to_owned(), serde_json::to_value(codecs).ok()?);
     Some(
@@ -131,35 +165,42 @@ pub(crate) fn with_python_codecs(metadata: ArrayMetadata) -> ArrayMetadata {
 /// The codecs [`with_python_codecs`] gives `metadata`, when they are not its
 /// own.
 fn replaced(metadata: &ArrayMetadataV3) -> Option<Vec<MetadataV3>> {
-    if !zarrs_knows_all(&metadata.codecs) {
-        return Some(vec![python_codecs(metadata)?]);
+    if metadata.codecs.iter().all(zarrs_can_make) {
+        return None;
     }
-    // Only for shards with no codec around them: a filter before the
-    // sharding codec can change the dtype its inner codecs get.
+    if let Some(sharding) = with_inner_codecs_replaced(metadata) {
+        return Some(vec![sharding]);
+    }
+    Some(vec![python_codecs(metadata)?])
+}
+
+/// The sharding codec of `metadata` with only the codecs within its shards
+/// replaced, when zarrs can still read its shards. `None` for shards with
+/// another codec around them: a filter before the sharding codec can change
+/// the dtype its inner codecs get, and every read takes whole shards anyway.
+fn with_inner_codecs_replaced(metadata: &ArrayMetadataV3) -> Option<MetadataV3> {
     let [sharding] = metadata.codecs.as_slice() else {
         return None;
     };
-    if sharding.name() != SHARDING_CODEC {
+    let configuration = sharding.configuration()?;
+    if sharding.name() != SHARDING_CODEC || !all_known(configuration.get(INDEX_CODECS)) {
         return None;
     }
-    if !zarrs_knows_all(&nested(sharding, "index_codecs")?) {
-        return Some(vec![python_codecs(metadata)?]);
-    }
     // An inner chunk, as an array of one chunk.
-    let inner_shape = sharding.configuration()?.get("chunk_shape")?.clone();
+    let inner_shape = configuration.get("chunk_shape")?.clone();
     let mut inner = metadata.clone();
     inner.shape = serde_json::from_value(inner_shape.clone()).ok()?;
     inner.chunk_grid = MetadataV3::new_with_configuration(
         "regular",
         serde_json::Map::from_iter([("chunk_shape".to_owned(), inner_shape)]),
     );
-    inner.codecs = nested(sharding, CODECS)?;
-    Some(vec![with_nested(sharding, &replaced(&inner)?)?])
+    inner.codecs = inner_codecs(sharding)?;
+    with_inner_codecs(sharding, &replaced(&inner)?)
 }
 
 /// [`PythonCodecs`] for the codecs of `metadata`.
 fn python_codecs(metadata: &ArrayMetadataV3) -> Option<MetadataV3> {
-    let mut document: serde_json::Map<String, serde_json::Value> =
+    let mut document: serde_json::Map<String, Value> =
         serde_json::from_str(&codec_metadata_json(metadata).ok()?).ok()?;
     // zarr-python shows each codec the array's shape and chunk grid. A grid
     // that is not regular stays the placeholder: zarr-python refuses one
@@ -189,11 +230,11 @@ fn python_codecs(metadata: &ArrayMetadataV3) -> Option<MetadataV3> {
 pub(crate) fn stored_codecs(codecs: &[MetadataV3]) -> Cow<'_, [MetadataV3]> {
     // `with_python_codecs` leaves an array it changes with one codec.
     let stored = match codecs {
-        [codec] if codec.name() == NAME => nested(codec, CODECS),
-        [codec] if codec.name() == SHARDING_CODEC => nested(codec, CODECS)
+        [codec] if codec.name() == NAME => inner_codecs(codec),
+        [codec] if codec.name() == SHARDING_CODEC => inner_codecs(codec)
             .and_then(|inner| match stored_codecs(&inner) {
                 Cow::Borrowed(_) => None,
-                Cow::Owned(inner) => with_nested(codec, &inner),
+                Cow::Owned(inner) => with_inner_codecs(codec, &inner),
             })
             .map(|codec| vec![codec]),
         _ => None,
@@ -217,6 +258,16 @@ impl std::fmt::Debug for PythonCodecs {
             .field("document", &self.document)
             .finish_non_exhaustive()
     }
+}
+
+/// Leave a Ctrl-C pending that a decode took: the errors of zarrs carry no
+/// Python exception, so `read_subset` raises it when it looks for signals.
+/// Not done in Python, where the next bytecode would raise it.
+fn interrupt_again(py: Python<'_>) {
+    // It fails only where the signal has no handler to run.
+    let _ = py
+        .import("_thread")
+        .and_then(|thread| thread.call_method0("interrupt_main"));
 }
 
 /// What Python returns for a chunk: the bytes of its elements, and the
@@ -319,9 +370,17 @@ impl ArrayToBytesCodecTraits for PythonCodecs {
     ) -> Result<ArrayBytes<'a>, CodecError> {
         // Every read releases the GIL before it waits for its chunks, so this
         // thread can take it. `None`: Python is shutting down.
-        let (bytes, offsets) = Python::try_attach(|py| self.decode_in_python(py, &bytes, shape))
-            .ok_or_else(|| CodecError::Other("Python is shutting down".to_owned()))?
-            .map_err(|err| CodecError::Other(err.to_string()))?;
+        let (bytes, offsets) = Python::try_attach(|py| {
+            self.decode_in_python(py, &bytes, shape).map_err(|err| {
+                let message = err.to_string();
+                // Last: anything that runs Python code would raise it here.
+                if err.is_instance_of::<PyKeyboardInterrupt>(py) {
+                    interrupt_again(py);
+                }
+                CodecError::Other(message)
+            })
+        })
+        .ok_or_else(|| CodecError::Other("Python is shutting down".to_owned()))??;
         let bytes = match offsets {
             None => ArrayBytes::new_flen(bytes),
             Some(offsets) => {

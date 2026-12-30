@@ -61,7 +61,8 @@ dev = [
     "pytest-cov>=4.0",
     # Runs the suite across worker processes (`pytest -n 4` in CI).
     "pytest-xdist>=3.0",
-    "zarr>=3.0",
+    # rustytree also decodes with it, for codecs only Python has; 3.0 is too old.
+    "zarr>=3.1",
     # Writes the `numcodecs.pcodec` arrays of `tests/test_pcodec.py`, which
     # skips without it. Reading them with rustytree does not need it.
     "pcodec>=1,<2",

@@ -364,7 +364,8 @@ def test_errors_name_the_reserved_path(tmp_path: Path) -> None:
     root = zarr.open_group(path, mode="w", zarr_format=3)
     root.create_group("c").create_array("__x", shape=(2,), dtype="f8")
     metadata = path / "c" / "__x" / "zarr.json"
-    broken = metadata.read_text().replace('"name": "bytes"', '"name": "no-such-codec"')
+    broken = metadata.read_text().replace('"endian": "little"', '"endian": "sideways"')
+    assert "sideways" in broken
     metadata.write_text(broken)
 
     with pytest.raises(RuntimeError, match="failed to open array /c/__x: "):

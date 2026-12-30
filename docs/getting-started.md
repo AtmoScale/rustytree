@@ -437,7 +437,7 @@ one point.
 rustytree decodes the usual codecs in Rust. For an array with any other codec, it
 uses the one zarr-python has: a codec of an installed package, or one that you
 registered with `zarr.registry.register_codec`. Every codec that `engine="zarr"`
-reads works, and there is nothing to set.
+reads works, and there is nothing to set. It needs zarr-python 3.1 or later.
 
 - Only the arrays with such a codec are decoded in Python. Everything else in the
   tree stays in Rust, and so do the open and the requests of every read.
