@@ -239,7 +239,7 @@ const KNOWN_TAGS: &[&str] = &[
     // `AzureStaticCredentials` and `AzureRefreshableCredential`,
     // `GcsStaticCredentials`, `S3Credentials` (as `GcsCredentials` and
     // `AzureCredentials`), `Credentials`, and the `ObjectStoreBackend` impls
-    // (tag `object_store_provider_type`), of icechunk 2.6.0.
+    // (tag `object_store_provider_type`), of icechunk 2.6.1.
     "access_key",
     "anonymous",
     "application_credentials",

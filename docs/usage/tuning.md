@@ -183,8 +183,9 @@ set `RUSTYTREE_LOG=off`.
 The rules below govern rustytree's output only. The Icechunk Python package
 reads `ICECHUNK_LOG` through its own filter, which applies a bare level to every
 crate. So on the usual `session.store` path, `ICECHUNK_LOG=debug` or
-`ICECHUNK_LOG=trace` makes that package print AWS SDK lines. These include custom
-header values and, depending on its AWS SDK version, the session token. When the
+`ICECHUNK_LOG=trace` makes that package print AWS SDK lines. These can
+include custom header values and, depending on its AWS SDK version, the session
+token. When the
 output may be shared, prefer `RUSTYTREE_LOG`, or `ICECHUNK_LOG=icechunk=<level>`.
 
 **Accepted values.** The value is a comma-separated list of entries. Each
@@ -246,7 +247,8 @@ AWS SDK version, the session token. When the output may be shared, prefer
 Name a crate other than `icechunk` and `rustytree` only on purpose. The AWS SDK
 and HTTP crates can print credentials, such as the values of custom headers
 passed with `icechunk.s3_storage(headers=..., read_headers=..., write_headers=...)`.
-These values appear in the span context of their events.
+At `trace`, `aws_smithy_runtime` and `aws_sigv4` print them with the request. Up to
+rustytree 0.10.0, the events of the other AWS crates could show them too.
 
 The AWS SDK crates linked since Icechunk 2.4 print two secrets as a
 length only:

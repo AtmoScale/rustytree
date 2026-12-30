@@ -20,12 +20,13 @@
 //! - A bare level applies only to the Icechunk family and `_rustytree`; any
 //!   other crate (the AWS SDK, the HTTP stack, ...) is logged only when the
 //!   value names it, because those crates can print credentials: the values
-//!   of custom S3 headers recorded by Icechunk's `icechunk_s3::mk_client`
-//!   span, which their events carry, and, with older AWS SDK versions
-//!   (`aws-sigv4` 1.4, `aws-config` 1.8.16), a session token in a signed
-//!   request or a container authorization token in a WARN line (the
-//!   `aws-sigv4` 1.6 and `aws-config` 1.13 that the pinned icechunk links
-//!   print only the length of those two).
+//!   of custom S3 headers, which `aws_smithy_runtime` and `aws_sigv4` print
+//!   at TRACE with the request (Icechunk before 2.6.1 also recorded them in
+//!   its `icechunk_s3::mk_client` span, which the events of every SDK crate
+//!   carry), and, with older AWS SDK versions (`aws-sigv4` 1.4, `aws-config`
+//!   1.8.16), a session token in a signed request or a container
+//!   authorization token in a WARN line (the `aws-sigv4` 1.6 and `aws-config`
+//!   1.13 that the pinned icechunk links print only the length of those two).
 //! - Output goes to stderr. With neither variable set nothing is installed,
 //!   exactly as before this module existed: Icechunk's events are dropped by
 //!   `tracing`'s no-op default dispatcher.

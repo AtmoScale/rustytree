@@ -252,7 +252,8 @@ SESSION_TOKEN = "SESSIONTOKENMARKER7f3a"
 SECRET_KEY = "SECRETKEYMARKER7f3a"
 ACCESS_KEY_ID = "AKIDMARKER7f3a"
 # Values of custom headers passed with `headers=` and `read_headers=`;
-# icechunk_s3's `mk_client` span records them (review round 2).
+# `aws_smithy_runtime` and `aws_sigv4` print them at TRACE. Up to icechunk 2.6.0
+# icechunk_s3's `mk_client` span recorded them too.
 HEADER_VALUE = "Bearer HEADERMARKER7f3a"
 READ_HEADER_VALUE = "Bearer READHEADERMARKER7f3a"
 # An ECS/EKS container authorization token, read from a file that ends in a
@@ -682,12 +683,19 @@ def test_naming_aws_config_prints_the_container_token_event(
 
 
 def test_naming_aws_smithy_runtime_prints_header_values(s3_session_bytes: Path) -> None:
+    stderr = _open_s3(s3_session_bytes, _child_env(RUSTYTREE_LOG="aws_smithy_runtime=trace"))
+    # The SDK prints the request with its headers.
+    for value in (HEADER_VALUE, READ_HEADER_VALUE):
+        assert value in stderr, value
+
+
+def test_the_client_span_holds_no_header_values(s3_session_bytes: Path) -> None:
+    """Icechunk's `icechunk_s3::mk_client` span recorded the values up to 2.6.0,
+    so the events of every AWS crate showed them (GHSA-64qc-28jg-2f8x)."""
     stderr = _open_s3(
         s3_session_bytes,
-        _child_env(RUSTYTREE_LOG="icechunk=trace,aws_smithy_runtime=trace"),
+        _child_env(RUSTYTREE_LOG="icechunk=trace,aws_config=trace,aws_runtime=trace"),
     )
-    # The values are recorded by Icechunk's `icechunk_s3::mk_client` span and
-    # printed in the span context of the SDK's events.
-    span_lines = [line for line in stderr.splitlines() if "mk_client{" in line]
+    assert "mk_client{" in stderr, stderr
     for value in (HEADER_VALUE, READ_HEADER_VALUE):
-        assert any(value in line for line in span_lines), value
+        assert value not in stderr
