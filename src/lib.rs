@@ -38,6 +38,7 @@ mod positions;
 // can resolve arraylake/Earthmover credential fetchers. Declaring the module is
 // what compiles those registrations into the cdylib. See the module docs.
 mod py_credentials;
+mod python_codecs;
 mod redacted_store;
 mod runtime;
 mod scale_offset;

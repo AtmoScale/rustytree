@@ -58,6 +58,7 @@ use crate::node_location::{
     At, Children, Consolidated, Cover, KnownChild, MAP_ROOT, Root, child_nodes, child_path,
     listed_child_nodes, locate, parsed, read_root,
 };
+use crate::python_codecs::with_python_codecs;
 use crate::store::WalkSource;
 
 /// Cap on element count for eager pre-fetching numeric vars. Coords
@@ -1310,7 +1311,7 @@ fn build_var_meta_from_snapshot(
     budget.admit(&metadata, array_path)?;
 
     let (array_store, at) = locate(store, array_path);
-    let array = new_array(array_store, at, metadata).map_err(|err| {
+    let array = new_array(array_store, at, array_path, metadata).map_err(|err| {
         RustytreeError::Other(format!(
             "icechunk: failed to construct Array from snapshot for {array_path}: {err}"
         ))
@@ -1427,13 +1428,16 @@ fn clone_attrs(
 }
 
 /// The array at `at` of `store` with `metadata`, whose filters know its fill
-/// value ([`with_fill_value`]).
+/// value ([`with_fill_value`]), and whose chunks zarr-python decodes when
+/// zarrs lacks one of its codecs ([`with_python_codecs`]). `path` is the
+/// array's in the store, which [`locate`] makes `store` and `at` of.
 fn new_array(
     store: AsyncReadableListableStorage,
     at: &str,
+    path: &str,
     metadata: ArrayMetadata,
 ) -> std::result::Result<Array<dyn AsyncReadableListableStorageTraits>, ArrayCreateError> {
-    Array::new_with_metadata(store, at, metadata).map(with_fill_value)
+    Array::new_with_metadata(store, at, with_python_codecs(metadata, path)).map(with_fill_value)
 }
 
 /// Build one array from `metadata`, which its group's listing read from the
@@ -1454,8 +1458,8 @@ fn array_from_metadata(
         .and_then(|_| validate_array_metadata(&metadata))
         .map_err(|err| array_open_err(&array_path, &err))?;
     budget.admit(&metadata, &array_path)?;
-    let array =
-        new_array(array_store, at, metadata).map_err(|err| array_open_err(&array_path, &err))?;
+    let array = new_array(array_store, at, &array_path, metadata)
+        .map_err(|err| array_open_err(&array_path, &err))?;
     var_meta_of(array_path, array)
 }
 
@@ -1496,7 +1500,7 @@ pub(crate) async fn open_array(
     validate_array_metadata(&metadata).map_err(&on_error)?;
     // One array: its own bound alone, with no budget to draw on.
     check_chunk_grid(&metadata).map_err(|refusal| chunk_grid_err(path, refusal))?;
-    new_array(store, at, metadata).map_err(on_error)
+    new_array(store, at, path, metadata).map_err(on_error)
 }
 
 /// The error of an array the vanilla walk could not open.
@@ -4094,7 +4098,7 @@ mod tests {
             let mut must_understand = array_json();
             must_understand["ext"] = field.clone();
             let mut codec = array_json();
-            codec["codecs"][0]["name"] = "no-such-codec".into();
+            codec["codecs"][0]["configuration"]["endian"] = "sideways".into();
             let mut dtype = array_json();
             dtype["data_type"] = "float1024".into();
             let group_json =

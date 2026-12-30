@@ -11,6 +11,17 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ## [Unreleased]
 
+### Added
+
+- Arrays with a codec that only Python has now open and read ([#341], #340).
+  One such array failed the open of the whole tree with `codec ... is not
+  supported`, and `drop_variables` did not help. rustytree now decodes the
+  chunks of that array with zarr-python, with any codec that `engine="zarr"`
+  can use: one of an installed package, or one registered with
+  `zarr.registry.register_codec`. When zarr-python does not have the codec
+  either, the tree still opens, and only a read of that array raises
+  `ValueError`. All other arrays are read in Rust as before.
+
 ### Changed
 
 - The ERA5 demo notebook, `docs/demos/demo_era5.ipynb`, asks for rustytree 0.10.0,
@@ -3854,3 +3865,4 @@ below.
 [#337]: https://github.com/AtmoScale/rustytree/pull/337
 [#338]: https://github.com/AtmoScale/rustytree/pull/338
 [#339]: https://github.com/AtmoScale/rustytree/pull/339
+[#341]: https://github.com/AtmoScale/rustytree/pull/341
