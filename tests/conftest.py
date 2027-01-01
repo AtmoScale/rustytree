@@ -34,6 +34,15 @@ import xarray as xr
 import zarr
 from zarr.storage import LocalStore
 
+
+def needs_file_names(names: list[str]) -> list[Any]:
+    """Test parameters, one per name, that are skipped where no file can have
+    that name: Windows forbids some characters."""
+    forbidden = set('<>"|?*') if sys.platform == "win32" else set()
+    skip = pytest.mark.skip(reason="Windows forbids this file name")
+    return [pytest.param(name, marks=skip if forbidden & set(name) else ()) for name in names]
+
+
 # ---- KTWX opt-in smoke repo ----------------------------------------
 #
 # A few tests smoke rustytree against a real radar icechunk repo on the

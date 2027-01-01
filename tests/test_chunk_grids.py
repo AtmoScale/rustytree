@@ -615,17 +615,24 @@ sys.exit(3)
 
 
 #: Prepended to the code of each child: caps its address space first, in the
-#: child itself (a `preexec_fn` is not safe in a parent with threads).
-_CAP_ADDRESS_SPACE = f"""
+#: child itself (a `preexec_fn` is not safe in a parent with threads). Only on
+#: Linux: Windows has no such cap, and macOS refuses one below the address space
+#: a new process already has. There, zarrs's list would end in the timeout or a
+#: failed allocation, which fail the test too.
+_CAP_ADDRESS_SPACE = (
+    f"""
 import resource
 
 resource.setrlimit(resource.RLIMIT_AS, ({_CHILD_ADDRESS_SPACE}, {_CHILD_ADDRESS_SPACE}))
 """
+    if sys.platform == "linux"
+    else ""
+)
 
 
 def _run_child(code: str, *args: str) -> subprocess.CompletedProcess[str]:
     """Run ``code`` in a fresh interpreter with ``args``, `measurement_env`,
-    a capped address space and a timeout."""
+    a capped address space (on Linux) and a timeout."""
     return subprocess.run(
         [sys.executable, "-c", _CAP_ADDRESS_SPACE + code, *args],
         capture_output=True,
@@ -662,7 +669,7 @@ def _consolidate_by_hand(store: Path) -> None:
     """Write the consolidated metadata of the plain store at ``store`` into
     its root ``zarr.json``: every node's document, by its path."""
     nodes = {
-        str(doc.parent.relative_to(store)): json.loads(doc.read_text())
+        doc.parent.relative_to(store).as_posix(): json.loads(doc.read_text())
         for doc in store.rglob("zarr.json")
         if doc.parent != store
     }

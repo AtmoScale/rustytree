@@ -68,7 +68,7 @@ pub(crate) fn bucket_url(scheme: &str, bucket: &str, prefix: &str) -> String {
 ///
 /// Supported inputs:
 /// - bare paths: `/abs/path`, `relative/path`
-/// - `file://` URLs: `file:///abs/path`
+/// - `file://` URLs: `file:///abs/path`, and on Windows `file:///C:/path`
 /// - `s3://` URLs: `s3://bucket`, `s3://bucket/prefix/store.zarr`
 /// - `gs://` URLs, with `gcs://` as another spelling (fsspec has both)
 /// - `https://` and `http://` URLs of the store's root
@@ -79,7 +79,10 @@ pub(crate) fn parse_store_spec(input: &str) -> Result<StoreSpec> {
         return Ok(StoreSpec::Local(PathBuf::from(input)));
     };
     match scheme {
-        "file" => Ok(StoreSpec::Local(PathBuf::from(rest))),
+        "file" => Ok(StoreSpec::Local(PathBuf::from(file_url_path(
+            rest,
+            cfg!(windows),
+        )))),
         "s3" => {
             let (bucket, prefix) = bucket_and_prefix(scheme, rest, input)?;
             Ok(StoreSpec::S3 { bucket, prefix })
@@ -93,6 +96,20 @@ pub(crate) fn parse_store_spec(input: &str) -> Result<StoreSpec> {
             "unsupported URL scheme `{scheme}://` in {input}; rustytree supports `file://`, \
              `s3://`, `gs://`, `https://` and `http://`"
         ))),
+    }
+}
+
+/// The path of a `file://` URL, from what follows the scheme. The slash before
+/// a Windows drive (`/C:/path`) belongs to the URL, not to the path.
+fn file_url_path(rest: &str, windows: bool) -> &str {
+    match rest.strip_prefix('/') {
+        Some(path)
+            if windows
+                && matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()) =>
+        {
+            path
+        }
+        _ => rest,
     }
 }
 
@@ -173,6 +190,17 @@ mod tests {
     fn file_url_is_local() {
         let spec = parse_store_spec("file:///data/store.zarr").expect("parse ok");
         assert_eq!(unwrap_local(spec), PathBuf::from("/data/store.zarr"));
+    }
+
+    #[test]
+    fn file_url_of_a_windows_drive() {
+        for (rest, path) in [("/C:/data/s.zarr", "C:/data/s.zarr"), ("/d:/", "d:/")] {
+            assert_eq!(file_url_path(rest, true), path);
+            assert_eq!(file_url_path(rest, false), rest);
+        }
+        for rest in ["/data/s.zarr", "C:/data/s.zarr", "/", "", "/é:/x"] {
+            assert_eq!(file_url_path(rest, true), rest);
+        }
     }
 
     #[test]

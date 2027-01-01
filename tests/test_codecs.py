@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import pickle
 import platform
+import sys
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -648,10 +649,22 @@ def test_fixedscaleoffset_reads_any_stored_value_of_floats(
 
 @_x86_64_casts
 @pytest.mark.parametrize("stored", ["<f8", "<f4"])
-@pytest.mark.parametrize("dtype", _INTEGERS)
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        pytest.param(
+            dtype,
+            marks=pytest.mark.skipif(
+                sys.platform == "win32" and dtype == "<u8",
+                reason="NumPy on Windows converts out-of-range floats to uint64 differently",
+            ),
+        )
+        for dtype in _INTEGERS
+    ],
+)
 def test_fixedscaleoffset_out_of_range_integers(tmp_path: Path, dtype: str, stored: str) -> None:
     """A decoded value the dtype cannot hold is converted as NumPy converts it
-    on x86-64. Written as the stored floats: ``encode`` would not make them."""
+    on x86-64 Linux. Written as the stored floats: ``encode`` would not make them."""
     # fmt: off
     values = [-1.5, -0.5, 255.9, 256, -129.7, 300.6, 65536, -32769, 70000.9, 2.0**31, -(2.0**31)]
     # fmt: on

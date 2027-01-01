@@ -460,6 +460,12 @@ fn build_vanilla_local(path: &Path) -> Result<AsyncReadableListableStorage> {
 /// always "not found". A listing under a prefix `LocalFileSystem` cannot
 /// address is always the error naming the key.
 ///
+/// Windows forbids more characters in a file name ([`never_on_windows`]), so
+/// there a key that holds one is never looked up either. Its metadata is "not
+/// found", where the system would answer with another error, but the read of
+/// a chunk is an error: a missing chunk reads as the fill value, and a store
+/// copied to Windows may have lost the chunks of such a name.
+///
 /// `s3://` stores get the same decoding from [`LiteralKeys`] (issue #135).
 #[derive(Debug)]
 struct LiteralNames {
@@ -482,6 +488,32 @@ fn unaddressable(source: &object_store::path::Error) -> object_store::Error {
     }
 }
 
+/// Whether no file of a Windows store can have this key: it holds a character
+/// that Windows forbids in file names, or a backslash, which would separate
+/// two names there. `LocalFileSystem` would look for a colon as `%3A`, a name
+/// zarr-python does not write.
+fn never_on_windows(key: &str) -> bool {
+    key.contains(|c: char| c < ' ' || matches!(c, '<' | '>' | '"' | '|' | '?' | '*' | ':' | '\\'))
+}
+
+/// The error for the read of a key of [`never_on_windows`]: "not found" for a
+/// node's metadata, and an error that quotes the key for a chunk.
+fn refused_on_windows(key: &str) -> object_store::Error {
+    let source = format!("Windows allows no file of this name: {key:?}").into();
+    let name = key.rsplit('/').next().unwrap_or_default();
+    if name == "zarr.json" || name.starts_with(".z") {
+        object_store::Error::NotFound {
+            path: key.to_string(),
+            source,
+        }
+    } else {
+        object_store::Error::Generic {
+            store: "LocalFileSystem",
+            source,
+        }
+    }
+}
+
 /// Undo the percent-encoding `Path::from` applied to a Zarr prefix, for a
 /// listing. The error quotes the decoded key.
 fn literal_path(location: &ObjPath) -> object_store::Result<ObjPath> {
@@ -494,10 +526,18 @@ impl LiteralNames {
     /// key whose unaddressable segment is a control character and whose file
     /// exists on disk, which is an error naming the key. A key with a NUL
     /// byte or an empty, `.` or `..` segment is never looked up and is always
-    /// "not found".
+    /// "not found". On Windows, [`refused_on_windows`] comes first.
     async fn read_path(&self, location: &ObjPath) -> object_store::Result<ObjPath> {
         let source = match ObjPath::from_url_path(location.as_ref()) {
+            Ok(path) if cfg!(windows) && never_on_windows(path.as_ref()) => {
+                return Err(refused_on_windows(path.as_ref()));
+            }
             Ok(path) => return Ok(path),
+            Err(object_store::path::Error::BadSegment { path, .. })
+                if cfg!(windows) && never_on_windows(&path) =>
+            {
+                return Err(refused_on_windows(&path));
+            }
             Err(source) => source,
         };
         // `BadSegment` carries the decoded key. No file name holds a NUL
@@ -1536,7 +1576,8 @@ mod tests {
             (UNIX_EPOCH + Duration::from_secs(u64::from(t)), false),
             (edge - Duration::from_secs(1), false),
             (edge, false),
-            (edge + Duration::from_nanos(1), true),
+            // The smallest step of a `SystemTime` on Windows.
+            (edge + Duration::from_nanos(100), true),
             (edge + Duration::from_hours(24 * 365), true),
         ] {
             assert_eq!(
@@ -1551,7 +1592,7 @@ mod tests {
         assert!(!payload_is_fixed(&modified(u32::MAX), last_edge));
         assert!(payload_is_fixed(
             &modified(u32::MAX),
-            last_edge + Duration::from_nanos(1)
+            last_edge + Duration::from_nanos(100)
         ));
         let e_tag = pinned(Checksum::ETag(icechunk::storage::ETag("e".into())));
         for read_from in [before_epoch, UNIX_EPOCH, edge] {
@@ -1637,7 +1678,9 @@ mod tests {
 
     /// Issue #123: a key `LocalFileSystem` cannot address (a control
     /// character) reads as missing when no such file exists, and is an error
-    /// that quotes the key when one does, never a missing key.
+    /// that quotes the key when one does, never a missing key. Windows has no
+    /// such file.
+    #[cfg(not(windows))]
     #[test]
     fn vanilla_local_control_characters_missing_or_refused() {
         use zarrs_storage::{
@@ -1677,6 +1720,38 @@ mod tests {
                 "{err}"
             );
         });
+    }
+
+    #[test]
+    fn names_windows_forbids() {
+        for key in [
+            "s*/zarr.json",
+            "q?",
+            "a<b",
+            "a>b",
+            "a\"b",
+            "a|b",
+            "time:mean/c/0",
+            "a\\b",
+            "a\tb",
+        ] {
+            assert!(never_on_windows(key), "{key:?}");
+        }
+        for key in ["zarr.json", "é/日本/c/0", "a b+c/%41", "x#1/k{l}[m]^~`"] {
+            assert!(!never_on_windows(key), "{key:?}");
+        }
+        for (key, missing) in [
+            ("s*/zarr.json", true),
+            ("s*/.zgroup", true),
+            ("s*/c/0", false),
+        ] {
+            let err = refused_on_windows(key);
+            assert_eq!(
+                matches!(err, object_store::Error::NotFound { .. }),
+                missing,
+                "{err}"
+            );
+        }
     }
 
     #[test]

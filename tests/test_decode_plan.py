@@ -979,7 +979,8 @@ def test_decode_warnings_and_the_warnings_state_under_default_filters(
         counts = [part.count(text) for part in opens]
         assert counts[0] == 1 and max(counts) == 1, (text, counts)
         lines = [line for line in default_part.splitlines() if text in line]
-        assert all("rustytree/backend.py:" in line or "<string>:" in line for line in lines), lines
+        backend = str(Path("rustytree", "backend.py"))
+        assert all(f"{backend}:" in line or "<string>:" in line for line in lines), lines
     user = "UserWarning: a user warning"
     assert 1 <= default_part.count(user) <= 1 + 3, default_part
     assert default_part.count("UserWarning: shown after the opens") == 1

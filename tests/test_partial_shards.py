@@ -642,7 +642,7 @@ def _virtual_session(
     outside = tmp_path / "outside.zarr"
     arr = _rewritable(zarr.create_group(store=str(outside), zarr_format=3))
     shard = (outside / "v" / "c" / "0" / "0").resolve()
-    prefix = f"file://{outside.resolve()}/"
+    prefix = f"{outside.resolve().as_uri()}/"
     config = icechunk.RepositoryConfig.default()
     config.set_virtual_chunk_container(
         icechunk.VirtualChunkContainer(prefix, icechunk.local_filesystem_store(str(outside)))
@@ -656,7 +656,7 @@ def _virtual_session(
     _rewritable_array(zarr.create_group(store=session.store, zarr_format=3))
     session.store.set_virtual_ref(
         "v/c/0/0",
-        f"file://{shard}",
+        shard.as_uri(),
         offset=0,
         length=shard.stat().st_size,
         checksum=checksum,

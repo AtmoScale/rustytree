@@ -3272,6 +3272,17 @@ mod reads {
         virtual_repo_at(dir, pin, "/v").await
     }
 
+    /// The `file://` URL of an absolute path. On Windows, `canonicalize` puts
+    /// `\\?\` in front of the drive.
+    fn file_url(path: &std::path::Path) -> String {
+        let path = path.display().to_string();
+        if cfg!(windows) {
+            let path = path.trim_start_matches(r"\\?\").replace('\\', "/");
+            return format!("file:///{path}");
+        }
+        format!("file://{path}")
+    }
+
     /// [`virtual_repo`] with the array at `path`, which may be a path zarrs
     /// refuses to write at: its metadata is stored as is, with a group at
     /// each node above it.
@@ -3283,7 +3294,7 @@ mod reads {
         let bytes = shard_bytes(&BEFORE).await;
         std::fs::write(&file, &bytes).expect("write the shard");
 
-        let prefix = format!("file://{}/", ext.display());
+        let prefix = format!("{}/", file_url(&ext));
         let mut config = RepositoryConfig::default();
         config
             .set_virtual_chunk_container(
@@ -3324,8 +3335,7 @@ mod reads {
             .await
             .expect("store array metadata");
         let reference = VirtualChunkRef {
-            location: VirtualChunkLocation::from_url(&format!("file://{}", file.display()))
-                .expect("location"),
+            location: VirtualChunkLocation::from_url(&file_url(&file)).expect("location"),
             offset: 0,
             length: bytes.len() as u64,
             checksum: checksum(&file, pin).await,

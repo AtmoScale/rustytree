@@ -3,7 +3,7 @@
 Releases are tag-driven: pushing a `vX.Y.Z` tag triggers
 [`.github/workflows/release.yml`](https://github.com/AtmoScale/rustytree/blob/main/.github/workflows/release.yml),
 which builds wheels (manylinux x86_64 + manylinux aarch64 + macOS
-arm64, CPython 3.12 + 3.13 + 3.14), builds an sdist, and attaches
+arm64 + Windows x86_64, CPython 3.12 + 3.13 + 3.14), builds an sdist, and attaches
 everything to a GitHub Release with auto-generated notes. The tag must
 be `v` plus the version in `Cargo.toml`; otherwise the run fails before
 it builds anything (see [If the tag does not match](#if-the-tag-does-not-match)).
@@ -63,7 +63,7 @@ should not.
      --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')
    gh run watch "$RUN" --exit-status
    gh run download "$RUN" --dir dist-check    # one directory per artefact
-   ls dist-check/*/                           # 9 wheels + 1 sdist, all X.Y.Z
+   ls dist-check/*/                           # 12 wheels + 1 sdist, all X.Y.Z
    for w in dist-check/*/*.whl; do unzip -p "$w" '*.dist-info/METADATA' | grep ^Version; done
    for s in dist-check/sdist/*.tar.gz; do tar -xzOf "$s" "$(basename "$s" .tar.gz)/PKG-INFO" | grep ^Version; done
    ```
@@ -107,14 +107,16 @@ maturin would build that one instead of `Cargo.toml`'s.
 
 ## What the workflow builds
 
-- **Wheels**: 9 cells (linux x86_64 + linux aarch64 + macOS arm64) ×
+- **Wheels**: 12 cells (linux x86_64 + linux aarch64 + macOS arm64 +
+  Windows x86_64) ×
   (CPython 3.12 + 3.13 + 3.14). manylinux tag is `auto` — `maturin-action`
   selects the most compatible tag the build supports
   (`manylinux_2_17` / `manylinux2014` as of 0.5.2). The aarch64 cells
   build natively on the `ubuntu-24.04-arm` runner, with no QEMU or
-  cross-compile.
+  cross-compile. Each cell installs the wheel it built and runs a few test
+  files with it, so a wheel that does not work fails the release.
 - **Sdist**: one universal `.tar.gz`. Lets people on platforms we
-  don't ship wheels for (Windows, macOS Intel, linux musl) build
+  don't ship wheels for (macOS Intel, Windows on ARM, linux musl) build
   from source via `pip install rustytree-xarray --no-binary rustytree-xarray`.
 
 The `release` and `pypi-publish` jobs are gated on

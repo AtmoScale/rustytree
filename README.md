@@ -116,11 +116,11 @@ rustytree does not write. To write, use xarray's `to_zarr` or Icechunk.
 | xarray | 2026.12.0 or newer |
 | Zarr format | v3 |
 | Icechunk | 2.5 and 2.6 (`icechunk>=2.5,<2.7`) |
-| Wheels | Linux x86_64 and aarch64 (glibc), macOS arm64 |
+| Wheels | Linux x86_64 and aarch64 (glibc), macOS arm64, Windows x86_64 |
 
-There are no wheels for Windows, Intel Macs or musl Linux. There, `pip` builds
-the package from source, which needs Rust 1.95 or newer. We do not test these
-platforms.
+The Windows wheels are new after 0.11.0. There are no wheels for Intel Macs,
+Windows on ARM or musl Linux. There, `pip` builds the package from source, which
+needs Rust 1.95 or newer. We do not test these platforms.
 
 ## Documentation
 
