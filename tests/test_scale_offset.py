@@ -69,7 +69,7 @@ def _check(
 @pytest.mark.parametrize(
     "config", [{"offset": -273.15}, {"scale": 0.001}, {"offset": 5, "scale": 0.3}]
 )
-@pytest.mark.parametrize("dtype", ["float32", "float64", ">f4"])
+@pytest.mark.parametrize("dtype", ["float16", "float32", "float64", ">f4"])
 def test_floats(tmp_path: Path, dtype: str, config: dict, layout: str, kind: str) -> None:
     values = (280 + np.random.default_rng(0).normal(size=80) * 20).astype(dtype)
     values[:3] = [np.nan, np.inf, -0.0]

@@ -2,7 +2,7 @@
 //!
 //! An element is stored as `(x - offset) * scale` and decoded as
 //! `stored / scale + offset`, in the array's own dtype: the filter keeps it.
-//! `float16` is left out, as rustytree reads none. An integer that does not come out exactly, or that the dtype cannot hold,
+//! An integer that does not come out exactly, or that the dtype cannot hold,
 //! is an error, as the specification asks and zarr-python does; `int64` wraps
 //! around instead, as it does there.
 //!
@@ -22,8 +22,8 @@ use zarrs::array::codec::api::{
     PartialEncoderCapability, RecommendedConcurrency, register_codec_v3,
 };
 use zarrs::array::data_type::{
-    Float32DataType, Float64DataType, Int8DataType, Int16DataType, Int32DataType, Int64DataType,
-    UInt8DataType, UInt16DataType, UInt32DataType, UInt64DataType,
+    Float16DataType, Float32DataType, Float64DataType, Int8DataType, Int16DataType, Int32DataType,
+    Int64DataType, UInt8DataType, UInt16DataType, UInt32DataType, UInt64DataType,
 };
 use zarrs::array::{DataType, FillValue};
 use zarrs::metadata::Configuration;
@@ -146,6 +146,7 @@ const fn to_f32(x: f64) -> f32 {
 }
 float!(f64, |x: f64| x);
 float!(f32, to_f32);
+float!(f16, crate::numpy_types::to_f16);
 
 /// Computed in `$wide`, as zarr-python does. That holds every value of a
 /// decode, but for `int64`: there the arithmetic wraps around, in the encode
@@ -219,7 +220,7 @@ const fn to_i128(x: f64) -> i128 {
 macro_rules! with_element {
     ($data_type:expr, $element:ident => $body:expr) => {
         with_element!(@ $data_type, $element, $body,
-            Float64DataType f64, Float32DataType f32,
+            Float64DataType f64, Float32DataType f32, Float16DataType f16,
             Int8DataType i8, Int16DataType i16, Int32DataType i32, Int64DataType i64,
             UInt8DataType u8, UInt16DataType u16, UInt32DataType u32, UInt64DataType u64)
     };

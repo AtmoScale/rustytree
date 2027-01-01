@@ -46,7 +46,8 @@ use zarrs_storage::{
 };
 
 use crate::array::{
-    codec_metadata_json, read_selection, zarrs_dtype_to_numpy_str, zarrs_dtype_zarr_name,
+    codec_metadata_json, read_selection, read_selection_bytes, zarrs_dtype_to_numpy_str,
+    zarrs_dtype_zarr_name,
 };
 use crate::chunk_tasks::Decoder;
 use crate::dtype_dispatch::for_each_supported_dtype;
@@ -58,6 +59,7 @@ use crate::node_location::{
     At, Children, Consolidated, Cover, KnownChild, MAP_ROOT, Root, child_nodes, child_path,
     listed_child_nodes, locate, parsed, read_root,
 };
+use crate::numpy_types::{raw_element_size, with_exact_fill_value};
 use crate::python_codecs::with_python_codecs;
 use crate::store::WalkSource;
 
@@ -67,6 +69,12 @@ use crate::store::WalkSource;
 /// cold-cache cost we don't want to pay unconditionally during open.
 /// Tunable later if profiles say so.
 const EAGER_FETCH_MAX_ELEMENTS: u64 = 1 << 20;
+
+/// The cap in bytes for eager pre-fetching vars read as
+/// [`crate::numpy_types::RawElement`]s: one element of those can be long, as
+/// one of fixed-length bytes. As many bytes as [`EAGER_FETCH_MAX_ELEMENTS`]
+/// numbers of the widest type.
+const EAGER_FETCH_MAX_RAW_BYTES: u64 = 16 * EAGER_FETCH_MAX_ELEMENTS;
 
 /// Coarse element-count cap for eager pre-fetching variable-length vars
 /// (vlen `string` self-named coords, and `object`-dtype `bytes` vars, which
@@ -1437,6 +1445,10 @@ fn new_array(
     path: &str,
     metadata: ArrayMetadata,
 ) -> std::result::Result<Array<dyn AsyncReadableListableStorageTraits>, ArrayCreateError> {
+    let mut metadata = metadata;
+    if let ArrayMetadata::V3(metadata) = &mut metadata {
+        with_exact_fill_value(metadata);
+    }
     Array::new_with_metadata(store, at, with_python_codecs(metadata, path)).map(with_fill_value)
 }
 
@@ -2036,6 +2048,11 @@ fn should_eager_fetch(
     if n_elements > EAGER_FETCH_MAX_ELEMENTS {
         return false;
     }
+    if let Some(size) = raw_element_size(var.array.data_type())
+        && n_elements.saturating_mul(size as u64) > EAGER_FETCH_MAX_RAW_BYTES
+    {
+        return false;
+    }
     // xarray's `_maybe_create_default_indexes` post-pass reads self-named
     // 1-D dim coords on every node to construct pandas Index objects.
     // Pre-fetching here turns N×serial into one bounded `try_join_all`
@@ -2087,6 +2104,12 @@ async fn fetch_all_elements(
             )));
         }
         return Ok(EagerElements::Str(strings));
+    }
+    if let Some(size) = raw_element_size(array.data_type()) {
+        return read_selection_bytes(array, size, &whole)
+            .await
+            .map(EagerElements::Raw)
+            .map_err(|err| RustytreeError::Other(format!("eager fetch failed: {err}")));
     }
     for_each_supported_dtype!(array.data_type(), T => {
         let elements: Vec<T> = read_selection::<T>(array, &whole)

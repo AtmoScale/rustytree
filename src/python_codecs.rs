@@ -27,6 +27,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyTuple};
 use serde_json::Value;
+use zarrs::array::codec::FixedScaleOffsetCodec;
 use zarrs::array::codec::api::{
     ArrayBytes, ArrayBytesOffsets, ArrayBytesRaw, ArrayCodecTraits, ArrayToBytesCodecTraits,
     BytesRepresentation, Codec, CodecError, CodecMetadataOptions, CodecOptions,
@@ -36,7 +37,7 @@ use zarrs::array::codec::api::{
 use zarrs::array::{ArrayMetadata, ArrayMetadataV3, ChunkShapeTraits, DataType, FillValue};
 use zarrs::metadata::Configuration;
 use zarrs::metadata::v3::MetadataV3;
-use zarrs::plugin::{PluginCreateError, ZarrVersion};
+use zarrs::plugin::{ExtensionAliasesV3, PluginCreateError, ZarrVersion};
 
 use crate::array::{SHARDING_CODEC, codec_metadata_json};
 
@@ -174,13 +175,25 @@ pub(crate) fn with_python_codecs(metadata: ArrayMetadata, path: &str) -> ArrayMe
 /// The codecs [`with_python_codecs`] gives `metadata`, when they are not its
 /// own.
 fn replaced(metadata: &ArrayMetadataV3, path: &str) -> Option<Vec<MetadataV3>> {
-    if metadata.codecs.iter().all(zarrs_can_make) {
+    if metadata.codecs.iter().all(zarrs_can_make) && !has_unsupported_filter(metadata) {
         return None;
     }
     if let Some(sharding) = with_inner_codecs_replaced(metadata, path) {
         return Some(vec![sharding]);
     }
     Some(vec![python_codecs(metadata, path)?])
+}
+
+/// Whether `metadata` has the filter `numcodecs.fixedscaleoffset`, also within
+/// its shards, on a dtype that zarrs does not have it for.
+fn has_unsupported_filter(metadata: &ArrayMetadataV3) -> bool {
+    fn holds(codec: &MetadataV3) -> bool {
+        FixedScaleOffsetCodec::matches_name_v3(codec.name())
+            || (codec.name() == SHARDING_CODEC
+                && inner_codecs(codec).is_some_and(|inner| inner.iter().any(holds)))
+    }
+    ["float16", "complex64", "complex128"].contains(&metadata.data_type.name())
+        && metadata.codecs.iter().any(holds)
 }
 
 /// The sharding codec of `metadata` with only the codecs within its shards

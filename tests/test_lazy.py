@@ -145,35 +145,32 @@ def test_data_round_trip_against_xarray(tiny_zarr_store: Path) -> None:
 
 
 def test_read_unsupported_dtype_raises_clearly(tmp_path: Path) -> None:
-    """ZarrsArrayHandle today supports the common primitives; an
-    unsupported dtype must surface a NotImplementedError that names
-    what's missing rather than panic across the FFI boundary."""
+    """A dtype that NumPy does not have, but zarrs does, must surface a
+    NotImplementedError that names what's missing rather than panic across
+    the FFI boundary."""
     import zarr
 
     path = tmp_path / "store.zarr"
     root = zarr.create_group(store=str(path), zarr_format=3)
-    # complex64 is in the dtype-string map but not in the read_subset
-    # dispatch — we deliberately leave it unimplemented for now to
-    # keep the surface honest.
-    arr = root.create_array(
+    root.create_array(
         "z",
         shape=(2,),
-        dtype="complex64",
+        dtype="float16",
         chunks=(2,),
         dimension_names=("n",),
     )
-    arr[:] = np.array([1 + 2j, 3 + 4j], dtype=np.complex64)
+    metadata = path / "z" / "zarr.json"
+    metadata.write_text(metadata.read_text().replace('"float16"', '"bfloat16"'))
 
     tree = open_datatree(str(path))
     handle = vars_by_name(tree, "/")["z"]["handle"]
-    rusty = RustyBackendArray(handle)
     # Match the dtype *name*, not just the word "dtype": the message is
     # built from `zarrs_dtype_to_numpy_str`, so this also pins that the
     # unsupported-arm namer works (it used to render zarrs-internal
-    # debug output like `DataType(Complex64DataType)`).
-    with pytest.raises(NotImplementedError, match="dtype complex64"):
-        rusty[indexing.BasicIndexer((slice(None),))]
+    # debug output like `DataType(BFloat16DataType)`).
+    with pytest.raises(NotImplementedError, match="dtype bfloat16"):
+        handle.read_subset([(0, 2)])
     # An empty selection is refused too, rather than short-circuiting to
     # an empty array: naming a dtype we cannot read would be misleading.
-    with pytest.raises(NotImplementedError, match="dtype complex64"):
+    with pytest.raises(NotImplementedError, match="dtype bfloat16"):
         handle.read_subset([(1, 1)])
