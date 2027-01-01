@@ -22,16 +22,16 @@ open does. A key that selects nothing reads nothing, whatever its kind,
 except a dask array of unknown (NaN) length, whose emptiness is known only by
 computing it. A coordinate whose values are
 already in memory when the index is attached is never read again: its
-`LazyIndex` builds from those values. (No coordinate is in memory after a
-lazy open: the walk pre-fetches nothing with ``lazy_indexes=True``, vlen
-string coordinates included.)
+`LazyIndex` builds from those values. (With ``lazy_indexes=True`` the walk
+pre-fetches only the coordinates a tree open compares, below.)
 
 A coordinate inherited through a DataTree shares one `LazyIndex`, so a
 parent's coordinate is read once for all its children. On a tree open, only a
 coordinate stored once, at the level the children inherit from, stays unread
 at open: a child group that stores its own copy of an ancestor's dimension
 coordinate has both copies read at open, because DataTree's parent/child
-alignment check compares two different `LazyIndex` objects by value. A
+alignment check compares two different `LazyIndex` objects by value. The
+Rust walk pre-fetches those copies in parallel. A
 literal ``group=`` subtree open merges the ancestors' Datasets before the
 indexes are attached, as a default open merges them, and reads neither. The
 other exception is a shadowed coordinate, an ancestor's coordinate named
@@ -1083,7 +1083,7 @@ def attach_lazy_indexes(ds: Dataset) -> Dataset:
     ----------
     ds : Dataset
         A Dataset fresh from the backend, its dimension coordinates still
-        lazy (a lazy open pre-fetches none of them), or in memory.
+        lazy, or in memory (pre-fetched by the walk).
 
     Returns
     -------

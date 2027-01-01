@@ -451,6 +451,7 @@ def _build_rust_kwargs(
     eager_coords: bool | None = None,
     drop_variables: list[Any] | None = None,
     ancestors: bool = False,
+    compared_coords: bool = False,
 ) -> dict[str, Any]:
     """Forward only the kwargs the user actually set, so the Rust side
     sees its own defaults (e.g. `max_concurrency=32`, `recursive=true`)
@@ -475,7 +476,12 @@ def _build_rust_kwargs(
     ``ancestors`` asks the Rust walk, with its private ``_ancestors``, to
     return each ancestor of ``group`` too, each as a ``recursive=False``
     walk of it alone returns it, so that one walk reads each node's
-    metadata once (#200)."""
+    metadata once (#200).
+
+    ``compared_coords``, with ``eager_coords=False``, asks it, with its
+    private ``_compared_coords``, to pre-fetch the coordinates that
+    `_datatree_from_groups` compares by value: each group's own copy of an
+    ancestor's dimension coordinate, and the ancestor's."""
     kwargs: dict[str, Any] = {}
     if group is not None:
         kwargs["group"] = group
@@ -504,6 +510,8 @@ def _build_rust_kwargs(
         )
     if ancestors:
         kwargs["_ancestors"] = True
+    if compared_coords:
+        kwargs["_compared_coords"] = True
     return kwargs
 
 
@@ -1026,8 +1034,9 @@ class _RustyDataStore(AbstractDataStore):
         for var in self._node["vars"]:
             dims = tuple(var["dims"])
             # Phase C may have pre-fetched the variable's full contents
-            # (1-D self-named dim coords, numeric and vlen string, unless
-            # `eager_coords` is false); other vars, CF time-likes and every
+            # (1-D self-named dim coords, numeric and vlen string; with
+            # `lazy_indexes=True` only those a tree build compares); other
+            # vars, CF time-likes and every
             # other vlen string included, stay lazy through
             # `RustyBackendArray`.
             handle = var["handle"]
@@ -1278,6 +1287,7 @@ def _walk_groups(
     consolidated: bool | None,
     lazy_indexes: bool,
     ancestors: bool = False,
+    builds_tree: bool = False,
 ) -> _GroupWalk:
     """The part of a tree open (``open_datatree``, ``open_groups_as_dict``)
     before any group is decoded: the keyword checks, the Rust walk of
@@ -1287,7 +1297,10 @@ def _walk_groups(
 
     With ``ancestors``, the walk of a ``group`` below the root also returns
     each of its ancestors (`_build_rust_kwargs`), which ``tree`` then holds
-    beside the subtree, by absolute path."""
+    beside the subtree, by absolute path.
+
+    ``builds_tree`` says that the caller makes a DataTree of the groups, so
+    that with ``lazy_indexes`` the walk reads the coordinates this compares."""
     _check_zarr_v3_only(zarr_format, consolidated)
     _validate_group_filter(group, group_filter)
     _warn_use_cftime_keyword(decode_times, use_cftime)
@@ -1326,6 +1339,7 @@ def _walk_groups(
             eager_coords=False if lazy_indexes else None,
             drop_variables=drop_variables,
             ancestors=ancestors and bool(group) and group != ROOT,
+            compared_coords=lazy_indexes and builds_tree,
         ),
     )
 
@@ -1462,6 +1476,7 @@ class RustytreeBackendEntrypoint(BackendEntrypoint):
             consolidated=consolidated,
             lazy_indexes=lazy_indexes,
             ancestors=include_ancestor_coords,
+            builds_tree=True,
         )
 
         with gc_paused():
