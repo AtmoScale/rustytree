@@ -41,10 +41,10 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   `docs/architecture/concurrency.md`). Values and requests are unchanged.
 - The error for a `storage_options` value that is not a boolean starts with
   `storage option`, not `s3 storage option` ([#344]).
-- The Architecture page of the docs is split (#273): `docs/architecture.md` is
-  now an overview, and how an open and a read work is in eight pages under
-  `docs/architecture/`. Links to the old sections lead to the overview, which
-  points to the page of each.
+- The Architecture page of the docs is split ([#347], #273):
+  `docs/architecture.md` is now an overview, and how an open and a read work
+  is in eight pages under `docs/architecture/`. Links to the old sections lead
+  to the overview, which points to the page of each.
 
 ### Fixed
 
@@ -3935,3 +3935,4 @@ below.
 [#344]: https://github.com/AtmoScale/rustytree/pull/344
 [#345]: https://github.com/AtmoScale/rustytree/pull/345
 [#346]: https://github.com/AtmoScale/rustytree/pull/346
+[#347]: https://github.com/AtmoScale/rustytree/pull/347
