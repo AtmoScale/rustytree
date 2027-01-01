@@ -317,8 +317,8 @@ class RustyBackendArray(BackendArray):
         # to `_raw_indexing_method`, which reads any outer key itself: the
         # adapter would first copy its arrays of positions and take their
         # differences (#206; the memory of a read of positions in
-        # docs/architecture.md). A basic key (integers and slices) goes
-        # through the adapter.
+        # docs/architecture/python-adapter.md). A basic key (integers and
+        # slices) goes through the adapter.
         if isinstance(key, indexing.VectorizedIndexer):
             return self._vectorized_indexing_method(key.tuple)
         if isinstance(key, indexing.OuterIndexer):

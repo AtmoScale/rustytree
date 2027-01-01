@@ -86,8 +86,8 @@ html_context = {
 }
 # The address of the published page, for search engines; set on Read the Docs only.
 html_baseurl = os.environ.get("READTHEDOCS_CANONICAL_URL", "")
-# Only the user guide (usage.md) and the demos (demos.md) have pages below them;
-# the others would show an empty left sidebar.
+# Only the user guide (usage.md), the demos (demos.md) and the architecture
+# (architecture.md) have pages below them; the others would show an empty left sidebar.
 html_sidebars = {
     page: []
     for page in [
@@ -96,7 +96,6 @@ html_sidebars = {
         "performance",
         "api",
         "changelog",
-        "architecture",
         "contributing",
         "release-process",
     ]

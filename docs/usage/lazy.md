@@ -426,7 +426,7 @@ both.
 
 The laziness lives in the coordinate's data object, a subclass of xarray's internal
 `PandasIndexingAdapter`, under a subclass of `IndexVariable` (see
-[`architecture.md`](../architecture.md#lazy-indexes)). The feature is tested with xarray
+[Lazy indexes](../architecture/lazy-indexes.md)). The feature is tested with xarray
 2026.12.0 and uses non-public parts of xarray, listed there, so an xarray upgrade can break
 it.
 

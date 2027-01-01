@@ -43,7 +43,7 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 /// then read), and the walk of a plain Zarr store read the `zarr.json` of
 /// every group and array at once (before #177), so without a cap an open of
 /// a large local store started hundreds of threads (#146; measured in
-/// `docs/architecture.md`, *Concurrency model*). Jobs beyond the cap wait in
+/// `docs/architecture/concurrency.md`). Jobs beyond the cap wait in
 /// tokio's queue for a free thread. The queue is shared with every other
 /// `spawn_blocking` job on this runtime: icechunk's own (asset decodes) and
 /// hyper's DNS lookups.

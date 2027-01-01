@@ -676,8 +676,8 @@ _FLAT_LENGTH = 4_000_000
 #: other threads, so they cannot borrow NumPy's array; 2 bytes each, 8 before
 #: #216) and the result (1 byte each). A step holds the result, and before
 #: the read the check that the positions ascend (1 byte each, freed before
-#: the result is allocated). What a read held before #206 is in docs/architecture.md (the
-#: memory of a read of positions).
+#: the result is allocated). What a read held before #206 is in
+#: docs/architecture/python-adapter.md (the memory of a read of positions).
 _MASK_READS: dict[str, tuple[Callable[[], np.ndarray], int]] = {
     "mask": (lambda: np.random.default_rng(0).random(_FLAT_LENGTH) < 0.5, 3),
     "full mask": (lambda: np.ones(_FLAT_LENGTH, dtype=bool), 2),

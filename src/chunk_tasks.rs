@@ -236,7 +236,7 @@ fn decoders() -> usize {
 /// the decodes spread over every pool thread (local file reads use the pool
 /// too), and each thread's allocator arena keeps the buffers of the last
 /// decode it ran (on a 12-CPU laptop, a 0.9 MB cut from 200 chunks of 480 KB
-/// grew peak RSS by 60 to 89 MB that way; see `docs/architecture.md`). Here the
+/// grew peak RSS by 60 to 89 MB that way; see `docs/architecture/concurrency.md`). Here the
 /// decodes stay on a fixed set of threads, so at most one decode's buffers
 /// per decode thread are kept, and the main runtime's workers stay free for
 /// I/O. Built on first use and never torn down; like the main runtime it is
