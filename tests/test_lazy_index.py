@@ -2139,7 +2139,7 @@ def test_dataset_and_tree_opens_of_a_child_copy_of_ancestor_coordinate_match_def
             assert expected is ValueError
 
 
-def test_child_copy_of_ancestor_coordinate_is_read_at_a_tree_open(
+def test_child_copy_of_ancestor_coordinate_is_read_by_the_walk_of_a_tree_open(
     tmp_path: Path, track_raw_indexing_calls: list[tuple]
 ) -> None:
     path = _dup_coord_store(tmp_path, ORIGINAL_X)
@@ -2148,9 +2148,81 @@ def test_child_copy_of_ancestor_coordinate_is_read_at_a_tree_open(
     dt = _open_lazy(path)
 
     # DataTree checks that the child's `x` matches the parent's, which compares
-    # two different LazyIndex objects and so reads both copies.
-    assert track_raw_indexing_calls == [(X_SHAPE, np.dtype("float64"))] * 2
-    assert dt.to_dataset().xindexes["x"].loaded
+    # two different LazyIndex objects by value. The walk pre-fetched both copies
+    # in parallel, so neither is read one at a time through the lazy backend.
+    assert track_raw_indexing_calls == []
+    for node in (dt, dt["child"]):
+        index = node.to_dataset().xindexes["x"]
+        assert isinstance(index, LazyIndex)
+        assert index.loaded
+
+
+def _copies_store(tmp_path: Path, kind: str) -> Path:
+    """A group `a` with the dimension coordinates `t` (``kind``) and `x`, and
+    `a/b/c` with its own copy of `t` only, past a group `a/b` without one."""
+    dtype, values, attrs = _SHADOW_ROOT_T[kind]
+    path = tmp_path / "copies.zarr"
+    root = zarr.create_group(store=str(path), zarr_format=3)
+    for name in ("a", "a/b", "a/b/c"):
+        group = root.create_group(name)
+        if name != "a/b":
+            t = group.create_array("t", shape=T_SHAPE, dtype=dtype, dimension_names=("t",))
+            t[:] = values
+            t.attrs.update(attrs)
+        v = group.create_array("v", shape=T_SHAPE, dtype="float64", dimension_names=("t",))
+        v[:] = [1.0, 2.0, 3.0]
+    x = root["a"].create_array("x", shape=X_SHAPE, dtype="float64", dimension_names=("x",))
+    x[:] = ORIGINAL_X
+    return path
+
+
+@pytest.mark.parametrize(
+    "open_kwargs",
+    [{}, {"group_filter": "/a/b/c"}, {"group": "a"}, {"group": "a/b"}],
+    ids=["tree", "group_filter", "group", "group-below-the-original"],
+)
+@pytest.mark.parametrize("kind", ["int", "datetime", "vlen-str"])
+def test_tree_open_with_coordinate_copies_matches_default(
+    tmp_path: Path, track_raw_indexing_calls: list[tuple], kind: str, open_kwargs: dict[str, Any]
+) -> None:
+    path = _copies_store(tmp_path, kind)
+    default = _open(path, False, **open_kwargs)
+    track_raw_indexing_calls.clear()
+
+    lazy = _open(path, True, **open_kwargs)
+
+    # Every copy of `t` is compared and came with the walk; `x`, stored once,
+    # stays unread.
+    assert track_raw_indexing_calls == []
+    for node in lazy.subtree:
+        for name, index in node.to_dataset(inherit=False).xindexes.items():
+            assert index.loaded == (name == "t"), (node.path, name)
+    assert [node.path for node in lazy.subtree] == [node.path for node in default.subtree]
+    for node in default.subtree:
+        expected = node.to_dataset()
+        actual = lazy[node.path].to_dataset()
+        for name, coord in expected.coords.items():
+            assert actual[name].dtype == coord.dtype, (node.path, name)
+            assert actual[name].encoding == coord.encoding, (node.path, name)
+        xr.testing.assert_identical(to_pandas_indexes(actual), expected)
+
+
+@pytest.mark.parametrize("opener", ["open_groups", "subtree-of-the-copy", "dropped"])
+def test_coordinate_copies_that_nothing_compares_stay_unread(
+    tmp_path: Path, track_raw_indexing_calls: list[tuple], opener: str
+) -> None:
+    path = _copies_store(tmp_path, "int")
+    track_raw_indexing_calls.clear()
+    if opener == "open_groups":
+        groups = xr.open_groups(str(path), engine="rustytree", lazy_indexes=True)
+    elif opener == "dropped":
+        groups = {"/": _open(path, True, drop_variables=["t"])["a"].to_dataset()}
+    else:
+        groups = {"/": _open(path, True, group="a/b/c").to_dataset()}
+    indexes = [index for ds in groups.values() for index in ds.xindexes.values()]
+    assert indexes
+    assert not any(index.loaded for index in indexes)
+    assert track_raw_indexing_calls == []
 
 
 # -- a descendant variable named like an ancestor's dimension coordinate (#152) --

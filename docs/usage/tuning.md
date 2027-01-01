@@ -147,7 +147,7 @@ RUSTYTREE_TIMING=1 python my_open_script.py
 | --- | --- |
 | `session build` | For an icechunk `Session` or `session.store` input: looking up the session in rustytree's session cache and, on a miss (or with `RUSTYTREE_NO_SESSION_CACHE` set), building a new one with `Session::from_bytes` (no network I/O). For an `s3://` URL opened as an icechunk repository: connecting, opening the repository and resolving the branch, tag or snapshot, network included (the reads of `repo`) |
 | `walk (metadata)` | The metadata walk over the groups and arrays being opened; on a new session it includes fetching the snapshot (see [Session cache](#session-cache)) |
-| `eager phase` | The parallel pre-fetch of the small values xarray reads at open (self-named 1-D coordinates, unless `lazy_indexes=True`) |
+| `eager phase` | The parallel pre-fetch of the small values xarray reads at open (self-named 1-D coordinates; with `lazy_indexes=True`, only a group's own copy of an ancestor's, and the ancestor's) |
 | `marshal` | Converting the walk result into Python objects |
 
 The variable is read once per process, the first time an open reaches a
@@ -324,15 +324,8 @@ does not depend on the list.
 ## Faster opens of a large tree
 
 On a tree of hundreds of groups, `lazy_indexes=True` usually opens faster.
-First check that your store is not one of these:
+First check that your store is not this one:
 
-- **Child groups store their own copy of an ancestor's dimension coordinate**, for example
-  because the store was written group by group with `ds.to_zarr(group=...)`.
-  - Then `lazy_indexes=True` can be much slower than a default open: the copies are read at
-    open, one at a time.
-  - With 32 such groups and 60 ms per request (a local S3 stand-in), the open took 2.12 s
-    with it and 0.37 s by default. The time grows with the number of groups.
-  - Time both opens on your store.
 - **A group has a variable named like an ancestor's dimension coordinate, on other
   dimensions** (a *shadowed* coordinate).
   - Then keep the default `create_default_indexes=True`.
@@ -341,7 +334,8 @@ First check that your store is not one of these:
   - `engine="zarr"` does the same with that keyword.
 
 [Two kinds of store to check first](lazy.md#two-kinds-of-store-to-check-first) has an
-example of each. The public KLOT store is neither:
+example. It also covers stores whose child groups repeat an ancestor's coordinate, where
+`lazy_indexes=True` gains less. The public KLOT store is neither:
 
 ```python
 import xarray as xr

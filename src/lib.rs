@@ -153,6 +153,12 @@ pub(crate) const ICECHUNK_VERSION: &str = icechunk::format::format_constants::IC
 /// does a vlen `bytes` variable. Fixed-width string coords (`<U`) are not
 /// pre-fetched on either setting.
 ///
+/// `_compared_coords` is private too, for the Python entrypoint. With
+/// `eager_coords=false` and `_compared_coords=true`, the walk still
+/// pre-fetches, under the same caps, a group's own copy of an ancestor's
+/// dimension coordinate, and the ancestor's: building a `DataTree` of the
+/// groups compares the two by value, and would read them one at a time.
+///
 /// `drop_variables` (default none) names variables the walk never
 /// pre-fetches, in any group: the Python entrypoint passes xarray's
 /// `drop_variables`, so a variable xarray drops is never fetched. They
@@ -175,14 +181,14 @@ pub(crate) const ICECHUNK_VERSION: &str = icechunk::format::format_constants::IC
 /// }
 /// ```
 #[pyfunction]
-#[pyo3(signature = (source, *, group = None, branch = None, tag = None, snapshot_id = None, storage_options = None, max_concurrency = None, recursive = None, consolidated = None, glob = None, eager_coords = None, drop_variables = None, _ancestors = None))]
+#[pyo3(signature = (source, *, group = None, branch = None, tag = None, snapshot_id = None, storage_options = None, max_concurrency = None, recursive = None, consolidated = None, glob = None, eager_coords = None, drop_variables = None, _ancestors = None, _compared_coords = None))]
 #[expect(
     clippy::too_many_arguments,
     reason = "PyO3 kwargs surface; bundling would change the user-facing signature."
 )]
 #[expect(
     clippy::used_underscore_binding,
-    reason = "`_ancestors` is the private keyword's Python name, which PyO3 takes from the binding"
+    reason = "the private keywords' Python names, which PyO3 takes from the bindings"
 )]
 fn open_datatree<'py>(
     py: Python<'py>,
@@ -199,12 +205,19 @@ fn open_datatree<'py>(
     eager_coords: Option<bool>,
     drop_variables: Option<Vec<String>>,
     _ancestors: Option<bool>,
+    _compared_coords: Option<bool>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let group_path = group.unwrap_or("/").to_string();
     let max_concurrency_val = max_concurrency;
     let recursive_val = recursive.unwrap_or(true);
     let consolidated_val = consolidated.unwrap_or(true);
-    let eager_coords_val = eager_coords.unwrap_or(true);
+    let eager_coords_val = if eager_coords.unwrap_or(true) {
+        walk::EagerCoords::All
+    } else if _compared_coords.unwrap_or(false) {
+        walk::EagerCoords::Compared
+    } else {
+        walk::EagerCoords::None
+    };
     let drop_variables: BTreeSet<String> = drop_variables.unwrap_or_default().into_iter().collect();
     let glob_predicate = glob.map(crate::glob::GlobPredicate::parse);
     let ancestors = _ancestors.unwrap_or(false);

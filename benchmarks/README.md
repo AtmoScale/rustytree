@@ -33,7 +33,7 @@ With `RUSTYTREE_TIMING=1` each open prints four spans:
 | --- | --- |
 | `session build` | Looking up the session bytes `session.store` hands over in rustytree's session cache and, on a miss (or with `RUSTYTREE_NO_SESSION_CACHE` set), building a new session from them with `Session::from_bytes` (no network I/O; fetches land in the later spans) |
 | `walk (metadata)` | The metadata walk over the groups and arrays being opened; on a new session it includes fetching the snapshot, on a cached one the snapshot is already in memory |
-| `eager phase` | The parallel pre-fetch of the small values xarray reads at open (self-named 1-D coordinates, unless `lazy_indexes=True`) |
+| `eager phase` | The parallel pre-fetch of the small values xarray reads at open (self-named 1-D coordinates; with `lazy_indexes=True`, only a group's own copy of an ancestor's, and the ancestor's) |
 | `marshal` | Converting the walk result into Python objects |
 
 The rest of an open time (open time minus the four spans) is xarray building

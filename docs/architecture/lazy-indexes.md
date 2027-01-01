@@ -3,8 +3,8 @@
 `lazy_indexes=True` (on `open_datatree`, `open_groups_as_dict` and
 `open_dataset`) changes two
 steps of the [open path](opening.md#open-path). The Rust call gets `eager_coords=False`, so
-step 3 skips the numeric 1-D self-named coordinates and they stay lazy
-behind their handles. Step 7 then builds each Dataset with its indexes in
+step 3 skips the 1-D self-named coordinates and they stay lazy
+behind their handles, except those the tree build compares (below). Step 7 then builds each Dataset with its indexes in
 place: `_node_to_dataset` repeats the steps of
 `StoreBackendEntrypoint.open_dataset` (`decode_cf_variables`, the data/coord
 split, `set_close`, `encoding`) and hands the coordinates to the `Dataset`
@@ -93,6 +93,16 @@ each node to its parent (as in `DataTree.from_dict`).
 Each node gets its own `LazyIndex`, so when a child group stores its own
 copy of an ancestor's dimension coordinate, the check calls
 `LazyIndex.equals` on two different objects and both coordinates are read.
+Through the lazy backend these reads would go one at a time, so
+`open_datatree` passes `_compared_coords=True` and the walk pre-fetches these
+coordinates, and no others, in parallel (`compared_coords` in
+`src/walk.rs`). It finds them from the metadata alone: a group's own copy, and
+the nearest ancestor's coordinate of that name. It leaves out what the
+check does not compare: a shadowed coordinate, the copy of the group a
+`group=` open starts at, and an ancestor's coordinate that is not merged onto
+that group. `open_groups_as_dict` and `open_dataset` build no tree and
+pre-fetch none. A coordinate over the element caps is still read on its own
+when it is compared.
 Only coordinates stored once, at the level the children inherit from, stay
 unread at a tree open. String dimension coordinates, vlen and fixed-width
 (`<U`), are not pre-fetched with `lazy_indexes=True` and stay lazy like

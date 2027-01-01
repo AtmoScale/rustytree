@@ -341,10 +341,12 @@ RustytreeBackendEntrypoint.open_datatree           [python/rustytree/backend.py]
 _rustytree.open_datatree(source, *, group, branch, tag, snapshot_id,
                          storage_options, max_concurrency, recursive, glob,
                          eager_coords, drop_variables, consolidated,
-                         _ancestors)
+                         _ancestors, _compared_coords)
    │  • _ancestors: private, open_datatree(group=) with
    │    include_ancestor_coords only: walk each ancestor of `group`
    │    too (recursive=False), in the same call
+   │  • _compared_coords: private, open_datatree(lazy_indexes=True)
+   │    only: see step 3
    │
    ▼  Rust: runtime.block_on(...)
 1. Build WalkSource:
@@ -380,7 +382,10 @@ _rustytree.open_datatree(source, *, group, branch, tag, snapshot_id,
        read; nodes returned in that order
 3. eager_phase: parallel try_join_all over 1-D self-named coords
      (gated on the same semaphore), numeric and vlen string, only when
-     eager_coords is true and within their element caps; never a
+     eager_coords is true and within their element caps. With
+     eager_coords false and _compared_coords true, only a group's own
+     copy of an ancestor's coord, and the ancestor's
+     (compared_coords): step 8 compares them by value. Never a
      dropped var (drop_variables), a var in a group the glob
      post-filter drops (step 5), any other vlen string var, or a
      fixed-width <U string coord
