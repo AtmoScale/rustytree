@@ -59,7 +59,7 @@ use crate::node_location::{
     At, Children, Consolidated, Cover, KnownChild, MAP_ROOT, Root, child_nodes, child_path,
     listed_child_nodes, locate, parsed, read_root,
 };
-use crate::numpy_types::raw_element_size;
+use crate::numpy_types::{raw_element_size, with_exact_fill_value};
 use crate::python_codecs::with_python_codecs;
 use crate::store::WalkSource;
 
@@ -1445,6 +1445,10 @@ fn new_array(
     path: &str,
     metadata: ArrayMetadata,
 ) -> std::result::Result<Array<dyn AsyncReadableListableStorageTraits>, ArrayCreateError> {
+    let mut metadata = metadata;
+    if let ArrayMetadata::V3(metadata) = &mut metadata {
+        with_exact_fill_value(metadata);
+    }
     Array::new_with_metadata(store, at, with_python_codecs(metadata, path)).map(with_fill_value)
 }
 

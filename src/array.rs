@@ -154,14 +154,18 @@ impl ZarrsArrayHandle {
         axes: &[AxisSelection],
         points: Option<&Points>,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let dtype = self.array.data_type();
+        let size = raw_element_size(dtype);
+        if size.is_none() && !dtype.is::<data_type::BytesDataType>() {
+            return Ok(None);
+        }
         let array = self.array.clone();
-        let dtype = array.data_type();
         let shards = self.shards_for_read();
         let shards = shards.as_ref();
         // As in `read_subset`, a Ctrl-C that a decode in Python took is raised
         // again in the place of the failed read.
         let interrupted = |err: PyErr| py.check_signals().err().unwrap_or(err);
-        if let Some(size) = raw_element_size(dtype) {
+        if let Some(size) = size {
             let bytes = py
                 .detach(|| {
                     for_raw_element!(size, E => self
@@ -172,9 +176,6 @@ impl ZarrsArrayHandle {
                 })
                 .map_err(interrupted)?;
             return bytes_to_pyarray(py, bytes, dtype).map(Some);
-        }
-        if !dtype.is::<data_type::BytesDataType>() {
-            return Ok(None);
         }
         let items = py
             .detach(|| {

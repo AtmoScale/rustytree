@@ -146,7 +146,7 @@ const fn to_f32(x: f64) -> f32 {
 }
 float!(f64, |x: f64| x);
 float!(f32, to_f32);
-float!(f16, f16::from_f64);
+float!(f16, crate::numpy_types::to_f16);
 
 /// Computed in `$wide`, as zarr-python does. That holds every value of a
 /// decode, but for `int64`: there the arithmetic wraps around, in the encode

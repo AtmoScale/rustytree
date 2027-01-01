@@ -272,7 +272,10 @@ def _restore_environ() -> Iterator[None]:
 # Measured in a fresh interpreter, so nothing an earlier test allocated counts.
 # Writing 5 to /proc/self/clear_refs resets the kernel's peak-RSS mark (VmHWM)
 # to the current RSS, so the peak after the read, less the RSS before it, is
-# what the read itself added at its highest. Linux only.
+# what the read itself added at its highest. Linux only. The pages of mapped
+# files that the read touched first (RssFile) are left out: they are the code
+# of the extension, 4 to 11 MiB of a debug build, and how many a code path
+# touches changes with any function added to the library.
 
 #: Skips a test that measures peak memory where there is no `clear_refs`.
 needs_proc_clear_refs = pytest.mark.skipif(
@@ -296,9 +299,10 @@ def status_kb(field):
 
 with open("/proc/self/clear_refs", "w") as f:
     f.write("5")
-before = status_kb("VmRSS")
+before, code = status_kb("VmRSS"), status_kb("RssFile")
 values = var.values
-print((status_kb("VmHWM") - before) / 1024, values.nbytes / 2**20)
+code = status_kb("RssFile") - code
+print((status_kb("VmHWM") - before - code) / 1024, values.nbytes / 2**20)
 """
 
 

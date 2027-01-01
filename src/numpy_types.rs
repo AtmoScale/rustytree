@@ -16,6 +16,7 @@ use std::sync::{Arc, Once};
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
+use half::f16;
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyTuple};
@@ -29,8 +30,8 @@ use zarrs::array::data_type::api::{
 };
 use zarrs::array::data_type::{self, NumpyTimeUnit};
 use zarrs::array::{
-    ArrayBytes, DataType, DataTypeSize, Element, ElementError, ElementOwned, FillValue,
-    FillValueMetadata,
+    ArrayBytes, ArrayMetadataV3, DataType, DataTypeSize, Element, ElementError, ElementOwned,
+    FillValue, FillValueMetadata,
 };
 use zarrs::metadata::v3::MetadataV3;
 use zarrs::metadata::{Configuration, Endianness};
@@ -130,6 +131,53 @@ fn parse_field(field: &Value) -> Option<(String, MetadataV3)> {
     ))
 }
 
+/// `x` rounded to the nearest `float16`, as `NumPy` rounds it: once. The crate
+/// `half` goes through an `f32`, and rounds a second time.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::float_cmp,
+    reason = "asks whether the cast was exact, and corrects it if not"
+)]
+pub(crate) fn to_f16(x: f64) -> f16 {
+    let near = x as f32;
+    let mut bits = near.to_bits();
+    // An inexact `f32` gets an odd last bit: it is then never half way between
+    // two `f16`, and the rounding to one goes to the side `x` is on.
+    if !x.is_nan() && f64::from(near) != x && bits.is_multiple_of(2) {
+        bits = if f64::from(near).abs() < x.abs() {
+            bits + 1
+        } else {
+            bits - 1
+        };
+    }
+    f16::from_f32(f32::from_bits(bits))
+}
+
+/// `value` as the fill value of a field of `data_type`.
+fn field_fill_value(
+    data_type: &DataType,
+    value: &FillValueMetadata,
+    version: ZarrVersion,
+) -> Result<FillValue, DataTypeFillValueMetadataError> {
+    if data_type.is::<data_type::Float16DataType>()
+        && let Some(x) = value.as_f64()
+    {
+        return Ok(FillValue::from(to_f16(x)));
+    }
+    data_type.fill_value(value, version)
+}
+
+/// Write a `float16` fill value that zarrs would round otherwise than `NumPy`
+/// as the hexadecimal digits of its bits, which both take.
+pub(crate) fn with_exact_fill_value(metadata: &mut ArrayMetadataV3) {
+    if metadata.data_type.name() == "float16"
+        && let Some(x) = metadata.fill_value.as_f64()
+        && f16::from_f64(x) != to_f16(x)
+    {
+        metadata.fill_value = format!("0x{:04x}", to_f16(x).to_bits()).into();
+    }
+}
+
 /// A data type of fixed size that zarrs does not have, as `NumPy` lays it out.
 #[derive(Debug)]
 pub(crate) struct NumpyDataType {
@@ -222,8 +270,9 @@ impl DataTypeTraits for NumpyDataType {
             for (name, data_type) in &self.fields {
                 match values.get(name) {
                     Some(value) => {
-                        bytes
-                            .extend_from_slice(data_type.fill_value(value, version)?.as_ne_bytes());
+                        bytes.extend_from_slice(
+                            field_fill_value(data_type, value, version)?.as_ne_bytes(),
+                        );
                     }
                     None => bytes.extend(default_bytes(data_type)),
                 }

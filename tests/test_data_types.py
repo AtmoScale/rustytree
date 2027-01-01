@@ -150,7 +150,14 @@ def test_reads_as_zarr(tmp_path: Path, name: str, layout: str) -> None:
     assert mine == other
 
 
+#: Half way between two `float16` once it is rounded to `float32`.
+HALF_WAY = 0.0029459
+
 FILL_VALUES: list[tuple[str, Any, Any]] = [
+    ("f2", 0, HALF_WAY),
+    ("f2", 0, -65519.999999999),
+    ("f2", 0, 1e300),
+    (np.dtype([("a", "<f2")]), (0,), {"a": HALF_WAY}),
     ("f2", -1.5, None),
     ("f2", np.nan, None),
     ("c8", 1.5 - 2j, None),
@@ -277,3 +284,24 @@ def test_malformed_data_type(tmp_path: Path, data_type: dict[str, Any]) -> None:
     path.write_text(json.dumps({**json.loads(path.read_text()), "data_type": data_type}))
     with pytest.raises(RuntimeError, match=f"/g/v.*data type {data_type['name']}: "):
         _open(tmp_path, "rustytree")
+
+
+@pytest.mark.parametrize("config", [{"offset": HALF_WAY}, {"scale": HALF_WAY}])
+def test_scale_offset_rounds_once(tmp_path: Path, config: dict[str, float]) -> None:
+    values = (np.arange(COUNT) / 1000).astype("f2").reshape(SHAPE)
+    _write(tmp_path, values, filters=[zarr.codecs.ScaleOffset(**config)])
+    # zarr-python writes the parameter as it is given.
+    assert str(HALF_WAY) in (tmp_path / "g/v/zarr.json").read_text()
+    _assert_same(_open(tmp_path, "rustytree")["g/v"], _open(tmp_path, "zarr")["g/v"])
+
+
+@pytest.mark.filterwarnings("ignore:Numcodecs codecs are not in the Zarr")
+@pytest.mark.parametrize("options", [{}, LAYOUTS["sharded"]], ids=["chunked", "sharded"])
+@pytest.mark.parametrize("dtype", ["<f2", "<c8", "<c16"])
+def test_fixedscaleoffset(tmp_path: Path, dtype: str, options: dict[str, Any]) -> None:
+    """zarrs has no such filter for these types: zarr-python decodes it."""
+    codec = zarr.codecs.numcodecs.FixedScaleOffset(offset=1, scale=10, dtype=dtype)
+    _write(tmp_path, np.arange(COUNT).reshape(SHAPE).astype(dtype), filters=[codec], **options)
+    ours, theirs = _open(tmp_path, "rustytree")["g/v"], _open(tmp_path, "zarr")["g/v"]
+    for selection in SELECTIONS.values():
+        _assert_same(ours.isel(selection), theirs.isel(selection))

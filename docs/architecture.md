@@ -1573,6 +1573,7 @@ store does.
   a byte order (`>h`) and a type string padded with zeros (`i04`). zarrs does
   not have this filter for `bool`, `float16`, `complex64` and `complex128`:
   by name, letter or type string, the group opens and a read of the array fails.
+  An array that is itself `float16` or complex is read by zarr-python instead.
   One difference from `engine="zarr"` is deliberate: for a big-endian `dtype`
   (`>i2`, `>f4`) without `astype`, rustytree returns the values that were
   written, and zarr-python 3.5.0 with numcodecs 0.18.0, once the array is
