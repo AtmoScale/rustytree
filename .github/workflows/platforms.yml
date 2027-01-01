@@ -1,0 +1,63 @@
+name: Platforms
+
+on:
+  push:
+    branches: ["claude/project-thread-kg73qv"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust (rust-toolchain.toml)
+        run: |
+          rustup toolchain install --no-self-update
+          rustup default "$(rustup show active-toolchain | cut -d' ' -f1)"
+          rustc --version
+      - id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: platforms-py-${{ steps.python.outputs.python-version }}
+          cache-on-failure: true
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Set up venv
+        run: |
+          uv venv --python 3.12
+          if [ "$RUNNER_OS" = Windows ]; then bin=Scripts; else bin=bin; fi
+          echo "$PWD/.venv/$bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$PWD/.venv" >> "$GITHUB_ENV"
+      - run: uv pip install maturin -r pyproject.toml --extra dev
+      - run: maturin develop
+      - name: pytest
+        run: python -m pytest tests -n logical -q --tb=short -rs --no-header
+      - name: cargo test
+        if: ${{ !cancelled() }}
+        run: |
+          export LD_LIBRARY_PATH="$pythonLocation/lib" DYLD_LIBRARY_PATH="$pythonLocation/lib"
+          cargo test --locked --no-default-features
