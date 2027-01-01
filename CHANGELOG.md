@@ -11,6 +11,14 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ## [Unreleased]
 
+### Changed
+
+- The Rust extension is built with PyO3 0.30 and the `numpy` crate 0.30, before
+  0.29 ([#352]). No code change was needed. `tokio`, `thiserror`, `serde_json`,
+  `inventory` and `async-trait` move to their newest patch releases in
+  `Cargo.lock`. `typetag` stays at `=0.2.22` (icechunk 2.6.1 accepts it), since
+  it is bumped together with icechunk.
+
 ## [0.12.0] - 2027-01-01
 
 A minor release: rustytree reads every data type that zarr-python has, opens
@@ -3962,3 +3970,4 @@ below.
 [#348]: https://github.com/AtmoScale/rustytree/pull/348
 [#349]: https://github.com/AtmoScale/rustytree/pull/349
 [#351]: https://github.com/AtmoScale/rustytree/pull/351
+[#352]: https://github.com/AtmoScale/rustytree/pull/352
