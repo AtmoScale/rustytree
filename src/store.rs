@@ -461,8 +461,10 @@ fn build_vanilla_local(path: &Path) -> Result<AsyncReadableListableStorage> {
 /// address is always the error naming the key.
 ///
 /// Windows forbids more characters in a file name ([`never_on_windows`]), so
-/// there a key that holds one is never looked up either: the system would
-/// answer such a name with an error, not with "not found".
+/// there a key that holds one is never looked up either. Its metadata is "not
+/// found", where the system would answer with another error, but the read of
+/// a chunk is an error: a missing chunk reads as the fill value, and a store
+/// copied to Windows may have lost the chunks of such a name.
 ///
 /// `s3://` stores get the same decoding from [`LiteralKeys`] (issue #135).
 #[derive(Debug)]
@@ -494,6 +496,24 @@ fn never_on_windows(key: &str) -> bool {
     key.contains(|c: char| c < ' ' || matches!(c, '<' | '>' | '"' | '|' | '?' | '*' | '\\'))
 }
 
+/// The error for the read of a key of [`never_on_windows`]: "not found" for a
+/// node's metadata, and an error that quotes the key for a chunk.
+fn refused_on_windows(key: &str) -> object_store::Error {
+    let source = format!("Windows allows no file of this name: {key:?}").into();
+    let name = key.rsplit('/').next().unwrap_or_default();
+    if name == "zarr.json" || name.starts_with(".z") {
+        object_store::Error::NotFound {
+            path: key.to_string(),
+            source,
+        }
+    } else {
+        object_store::Error::Generic {
+            store: "LocalFileSystem",
+            source,
+        }
+    }
+}
+
 /// Undo the percent-encoding `Path::from` applied to a Zarr prefix, for a
 /// listing. The error quotes the decoded key.
 fn literal_path(location: &ObjPath) -> object_store::Result<ObjPath> {
@@ -506,17 +526,18 @@ impl LiteralNames {
     /// key whose unaddressable segment is a control character and whose file
     /// exists on disk, which is an error naming the key. A key with a NUL
     /// byte or an empty, `.` or `..` segment is never looked up and is always
-    /// "not found", and so is a key of [`never_on_windows`] on Windows.
+    /// "not found". On Windows, [`refused_on_windows`] comes first.
     async fn read_path(&self, location: &ObjPath) -> object_store::Result<ObjPath> {
-        let forbidden = |key: &str| cfg!(windows) && never_on_windows(key);
         let source = match ObjPath::from_url_path(location.as_ref()) {
-            Ok(path) if forbidden(path.as_ref()) => {
-                return Err(object_store::Error::NotFound {
-                    path: location.to_string(),
-                    source: "Windows allows no file of this name".into(),
-                });
+            Ok(path) if cfg!(windows) && never_on_windows(path.as_ref()) => {
+                return Err(refused_on_windows(path.as_ref()));
             }
             Ok(path) => return Ok(path),
+            Err(object_store::path::Error::BadSegment { path, .. })
+                if cfg!(windows) && never_on_windows(&path) =>
+            {
+                return Err(refused_on_windows(&path));
+            }
             Err(source) => source,
         };
         // `BadSegment` carries the decoded key. No file name holds a NUL
@@ -524,9 +545,7 @@ impl LiteralNames {
         // it). An empty, `.` or `..` segment is never a Zarr key, and joining
         // it would name another file.
         let file = match &source {
-            object_store::path::Error::BadSegment { path, .. }
-                if !path.contains('\0') && !forbidden(path) =>
-            {
+            object_store::path::Error::BadSegment { path, .. } if !path.contains('\0') => {
                 let segments: Vec<&str> = path.split('/').collect();
                 let addressable = !segments
                     .iter()
@@ -1725,6 +1744,18 @@ mod tests {
             "a:b",
         ] {
             assert!(!never_on_windows(key), "{key:?}");
+        }
+        for (key, missing) in [
+            ("s*/zarr.json", true),
+            ("s*/.zgroup", true),
+            ("s*/c/0", false),
+        ] {
+            let err = refused_on_windows(key);
+            assert_eq!(
+                matches!(err, object_store::Error::NotFound { .. }),
+                missing,
+                "{err}"
+            );
         }
     }
 
