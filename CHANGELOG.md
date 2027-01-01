@@ -39,6 +39,15 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   1 MiB and up to 193 with 8 MiB. Reads of most of one shard are also faster
   (release builds, 4-CPU cloud machine, local store; the measurements are in
   `docs/architecture/concurrency.md`). Values and requests are unchanged.
+- `xr.open_datatree(..., lazy_indexes=True)` no longer opens slower than a
+  default open where child groups store their own copy of an ancestor's
+  dimension coordinate ([#348]). xarray compares each copy with the ancestor's
+  when it builds the tree, and both were read one at a time; the open now reads
+  them in parallel, within the limits of a default open. Coordinates that
+  nothing compares stay unread. The public ERA5 store
+  (`s3://earthmover-icechunk-era5`, 16 groups, 6 of them with a copy of
+  `valid_time`) opens in 0.78 s, before 1.88 s, and in 0.88 s by default
+  (medians of 5 fresh processes, release builds, 4-CPU cloud machine).
 - The error for a `storage_options` value that is not a boolean starts with
   `storage option`, not `s3 storage option` ([#344]).
 - The Architecture page of the docs is split ([#347], #273):
@@ -3936,3 +3945,4 @@ below.
 [#345]: https://github.com/AtmoScale/rustytree/pull/345
 [#346]: https://github.com/AtmoScale/rustytree/pull/346
 [#347]: https://github.com/AtmoScale/rustytree/pull/347
+[#348]: https://github.com/AtmoScale/rustytree/pull/348

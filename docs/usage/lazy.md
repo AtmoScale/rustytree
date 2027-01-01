@@ -27,7 +27,7 @@ The exception: 1-D self-named dim coords are **eagerly** fetched during the walk
 eager-fetch step). This keeps xarray's `_maybe_create_default_indexes` from fanning out
 N serial chunk reads on open. With `lazy_indexes=True` (below) the coordinates skip that
 step and are not read at open. On a tree open, the exception is a child group's own copy
-of an ancestor's coordinate (see below).
+of an ancestor's coordinate (see below): the walk fetches it and the ancestor's.
 
 A variable named in `drop_variables` is never fetched. Neither is any variable of a group
 that `group_filter` leaves out. (On Python 3.12 a few `group_filter` patterns differ: see
@@ -88,8 +88,8 @@ usually selects on one or two coordinates.
 `lazy_indexes=True` opens without reading the dimension coordinates. There are two
 exceptions on a tree open, both below:
 
-- a child group's own copy of an ancestor's coordinate, which can make the open much slower
-  than a default one;
+- a child group's own copy of an ancestor's coordinate, which is read together with the
+  ancestor's, in parallel;
 - with the default `create_default_indexes=True`, a shadowed coordinate.
 
 This covers string coordinates too. A vlen string coordinate stays lazy like a numeric one.
@@ -158,19 +158,20 @@ operations reuse that read):
 ### Two kinds of store to check first
 
 **Child groups with their own copy of an ancestor's dimension coordinate.** A store written
-group by group with `ds.to_zarr(group=...)` can have them. On such a store
-`lazy_indexes=True` can be much slower than a default open, with or without
-`create_default_indexes=False`. The copies are read at open, one at a time, where a default
-open reads all coordinates in parallel. The time grows with the number of child groups:
+group by group with `ds.to_zarr(group=...)` can have them. The copies, and the ancestor's
+coordinate, are read at open. They are read in parallel, as a default open reads all
+coordinates, so `lazy_indexes=True` is not slower there, but it gains less. Up to rustytree
+0.11.0 they were read one at a time, which could make the open much slower than a default one:
 
-| Child groups with their own copy | Default open | `lazy_indexes=True` | Both keywords |
-| --- | --- | --- | --- |
-| 8 | 0.21 s | 0.63 s | 0.62 s |
-| 16 | 0.28 s | 1.12 s | 1.11 s |
-| 32 | 0.37 s | 2.12 s | 2.10 s |
+| Child groups with their own copy | Default open | `lazy_indexes=True` | Both keywords | `lazy_indexes=True` in 0.11.0 |
+| --- | --- | --- | --- | --- |
+| 8 | 0.26 s | 0.19 s | 0.14 s | 0.62 s |
+| 16 | 0.27 s | 0.25 s | 0.25 s | 1.12 s |
+| 32 | 0.40 s | 0.32 s | 0.26 s | 2.11 s |
 
-With the coordinate stored once, in the parent, 32 child groups open in 0.30 s, 0.10 s and
-0.09 s. If your store may have such copies, time both opens and keep the faster one.
+With the coordinate stored once, in the parent, 32 child groups open in 0.34 s, 0.07 s and
+0.07 s. A copy of more than about a million values (4096 for strings) is still read on its
+own, by a default open too.
 [Measurements](#child-groups-with-their-own-copy-of-a-coordinate) says how these were taken.
 
 **A group with a variable named like an ancestor's dimension coordinate, on other
@@ -384,9 +385,8 @@ unread at open. A child group may store its own copy of an ancestor's dimension 
 (for example a store written group by group with `ds.to_zarr(group=...)` from Datasets that
 each carry it). Both copies are then read at open. This is because `DataTree` checks that
 the child's coordinate matches its parent's, which compares two different `LazyIndex`
-objects by value. Those reads go one at a time through the lazy backend, where the default
-open pre-fetches the coordinates during the walk. So such an open can be much slower than a
-default one: see [the measured times](#two-kinds-of-store-to-check-first).
+objects by value. rustytree reads these copies in parallel during the walk, as a default
+open reads every coordinate: see [the measured times](#two-kinds-of-store-to-check-first).
 
 A literal `group=` subtree open rooted at such a child does not read them. The merge that
 brings the ancestors' variables onto the subtree root (`include_ancestor_coords=True`, the
@@ -476,10 +476,10 @@ Measured on 2026-12-27:
 ### Child groups with their own copy of a coordinate
 
 The table under [Two kinds of store to check first](#two-kinds-of-store-to-check-first),
-measured on 2026-12-27:
+measured on 2027-01-01:
 
 - Method: medians of 5 processes, which each opened every store once with every combination
-  of keywords. A release build on the same laptop.
+  of keywords. A release build on a cloud machine with 4 CPUs.
 - The stores are plain Zarr stores with consolidated metadata: a root, one parent group with
   a `vcp_time` coordinate, and 8, 16 or 32 child groups, each with its own `azimuth` and
   `range` and with or without a copy of `vcp_time`. Each coordinate is one chunk.

@@ -741,11 +741,11 @@ fn consolidated(map: &Arc<Consolidated>, groups: Vec<(String, At)>) -> Vec<(Stri
 /// Python `_filter_by_glob` post-filter is the source of truth for
 /// matching, so this predicate is purely an optimisation.
 ///
-/// `eager_coords` (default `true` at the Python boundary) controls
-/// whether Phase C pre-fetches 1-D self-named dim coords (numeric, and
-/// vlen `string` within their element caps). With `false` they stay
-/// lazy, and so does every vlen `string` var. Fixed-width string coords
-/// (`<U`) are not pre-fetched on either setting. See
+/// `eager_coords` ([`EagerCoords`]) says which 1-D self-named dim coords
+/// (numeric, and vlen `string` within their element caps) Phase C
+/// pre-fetches: all, none, or those a tree build compares. The others stay
+/// lazy, and so does every other vlen `string` var. Fixed-width string
+/// coords (`<U`) are not pre-fetched on any setting. See
 /// [`should_eager_fetch`].
 ///
 /// `drop_variables` names vars Phase C never pre-fetches (xarray drops
@@ -772,7 +772,6 @@ fn consolidated(map: &Arc<Consolidated>, groups: Vec<(String, At)>) -> Vec<(Stri
 /// `eager phase` spans (see [`crate::runtime::timing`]).
 #[expect(
     clippy::too_many_arguments,
-    clippy::fn_params_excessive_bools,
     reason = "the options of the Python open, passed through from `open_datatree`"
 )]
 pub(crate) async fn walk_recursive(
@@ -783,7 +782,7 @@ pub(crate) async fn walk_recursive(
     consolidated: bool,
     ancestors: bool,
     glob: Option<&GlobPredicate>,
-    eager_coords: bool,
+    eager_coords: EagerCoords,
     drop_variables: &BTreeSet<String>,
 ) -> Result<Vec<NodeData>> {
     let semaphore = Arc::new(Semaphore::new(max_concurrency.unwrap_or(32).max(1)));
@@ -835,8 +834,9 @@ pub(crate) async fn walk_recursive(
     crate::runtime::timing("walk (metadata)", walk_start);
 
     // Phase C: eager-fetch values for vars that xarray's Index
-    // construction will read anyway (1-D self-named dim coords, unless
-    // `eager_coords` is false; CF time-likes stay lazy). Doing it here in
+    // construction, or the tree's alignment check, will read anyway (1-D
+    // self-named dim coords, as `eager_coords` says; CF time-likes stay
+    // lazy). Doing it here in
     // parallel turns hundreds of serialised lazy-backend reads into one
     // bounded `try_join_all` against the same tokio runtime. See
     // `should_eager_fetch` for the predicate. Groups the glob post-filter
@@ -847,6 +847,7 @@ pub(crate) async fn walk_recursive(
         &semaphore,
         &mut nodes,
         eager_coords,
+        root_path,
         drop_variables,
         selected.as_ref(),
     )
@@ -1986,6 +1987,118 @@ fn var_meta_of(
     })
 }
 
+/// The 1-D self-named dim coords the walk pre-fetches ([`eager_phase`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EagerCoords {
+    /// All of them: xarray builds an index from each (a default open).
+    All,
+    /// Only those xarray compares by value when it builds the tree
+    /// ([`compared_coords`]): a `lazy_indexes=True` tree open.
+    Compared,
+    /// None: a `lazy_indexes=True` open that builds no tree.
+    None,
+}
+
+/// The coords, as (node, var) positions in `nodes`, that `DataTree`'s
+/// parent/child alignment check reads even when every index is lazy: a
+/// group's own copy of an ancestor's dimension coord, and the ancestor's.
+/// The check compares the two by value as each group joins the tree.
+///
+/// `nodes` is the walk of `root_path`, with its ancestors or not. The tree
+/// starts at `root_path`, so that group is compared with nothing: the
+/// Python side merges the ancestors' variables onto it first, which reads
+/// no coord, and the groups below are compared with the merged root. An
+/// ancestor's coord is merged when no nearer group has a variable of that
+/// name or a dimension of that name and another length (`_merge_ancestors`
+/// in `backend.py`).
+///
+/// A coord that a group below it *shadows* (a variable of that name on
+/// other dimensions) is left out: the Python side takes its index off
+/// before the tree is built (`_unindex_shadowed_coordinates`), so nothing
+/// compares it.
+///
+/// `skip` names the vars xarray drops, and only the groups of `selected`,
+/// when given, are in the tree. Leaving a coord out costs time, never a
+/// wrong value: it is then read when it is compared.
+fn compared_coords(
+    nodes: &[NodeData],
+    root_path: &str,
+    skip: &BTreeSet<String>,
+    selected: Option<&BTreeSet<String>>,
+) -> BTreeSet<(usize, usize)> {
+    let root = normalize_path(root_path);
+    let by_path: BTreeMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| selected.is_none_or(|paths| paths.contains(&node.path)))
+        .map(|(i, node)| (node.path.as_str(), i))
+        .collect();
+    // The node above each node, and from there on up to the store's root.
+    let above: Vec<Option<usize>> = nodes
+        .iter()
+        .map(|node| {
+            (node.path != "/")
+                .then(|| by_path.get(parent_of(&node.path).as_str()).copied())
+                .flatten()
+        })
+        .collect();
+    let ancestors = |node: usize| std::iter::successors(above[node], |&i| above[i]);
+    // The groups attached to a parent: those strictly below `root`.
+    let attached = || {
+        by_path
+            .values()
+            .copied()
+            .filter(|&i| nodes[i].path != root && in_subtree(&nodes[i].path, &root))
+    };
+
+    let mut shadowed: BTreeSet<(usize, &str)> = BTreeSet::new();
+    let coord_names: BTreeSet<&str> = nodes
+        .iter()
+        .flat_map(|node| &node.vars)
+        .filter(|var| is_self_named_1d(var))
+        .map(VarMeta::name)
+        .collect();
+    for ni in attached() {
+        for var in &nodes[ni].vars {
+            if coord_names.contains(var.name()) && !is_self_named_1d(var) {
+                shadowed.extend(ancestors(ni).map(|i| (i, var.name())));
+            }
+        }
+    }
+
+    let mut compared = BTreeSet::new();
+    for ni in attached() {
+        for (vi, var) in nodes[ni].vars.iter().enumerate() {
+            let name = var.name();
+            if !is_self_named_1d(var) || skip.contains(name) || shadowed.contains(&(ni, name)) {
+                continue;
+            }
+            let holder = ancestors(ni).find_map(|i| {
+                let vi = nodes[i].vars.iter().position(|v| v.name() == name)?;
+                Some((i, vi))
+            });
+            let Some((ai, avi)) = holder else { continue };
+            let coord = &nodes[ai].vars[avi];
+            if !is_self_named_1d(coord) || shadowed.contains(&(ai, name)) {
+                continue;
+            }
+            let merged = !in_subtree(&nodes[ai].path, &root);
+            let fits = || {
+                ancestors(ni)
+                    .take_while(|&i| i != ai)
+                    .filter(|&i| nodes[i].path == root || !in_subtree(&nodes[i].path, &root))
+                    .flat_map(|i| &nodes[i].vars)
+                    .flat_map(|v| v.dims.iter().zip(&v.shape))
+                    .all(|(dim, &size)| dim != name || size == coord.shape[0])
+            };
+            if !merged || fits() {
+                compared.extend([(ni, vi), (ai, avi)]);
+            }
+        }
+    }
+    compared
+}
+
 /// Decide whether a var's values should be pre-fetched during the walk
 /// rather than deferred to xarray's lazy backend.
 ///
@@ -1995,8 +2108,9 @@ fn var_meta_of(
 /// reads the values, which would otherwise hit our lazy backend
 /// once-per-coord-per-node. (CF time-likes are a related, formerly
 /// eager-fetched case — see the comment in the function body, they stay
-/// lazy today.) With `eager_coords=false` (`lazy_indexes=True`) nothing
-/// is pre-fetched for the index build.
+/// lazy today.) The caller decides it per coord from [`EagerCoords`]: with
+/// `lazy_indexes=True` nothing is pre-fetched for the index build, and only
+/// the coords of [`compared_coords`] for the tree build.
 ///
 /// A variable-length `string` var, decided from the stored data type
 /// alone, follows the same rule: a self-named 1-D one is pre-fetched for
@@ -2138,25 +2252,32 @@ type EagerTask = (
 
 /// Run the eager fetch over every eligible (node, var) pair, in
 /// parallel, and assign the results back into `nodes` in place.
-/// `selected`, when given, holds the only group paths whose vars are
-/// eligible.
+/// `eager_coords` says which coords of the walk of `root_path` are
+/// eligible. `selected`, when given, holds the only group paths whose vars
+/// are.
 async fn eager_phase(
     semaphore: &Arc<Semaphore>,
     nodes: &mut [NodeData],
-    eager_coords: bool,
+    eager_coords: EagerCoords,
+    root_path: &str,
     drop_variables: &BTreeSet<String>,
     selected: Option<&BTreeSet<String>>,
 ) -> Result<()> {
     // Build the work list while still holding `&nodes` immutably; we
     // assign results via (node_idx, var_idx) so the borrow doesn't
     // need to outlive the await points.
+    let compared = match eager_coords {
+        EagerCoords::Compared => compared_coords(nodes, root_path, drop_variables, selected),
+        EagerCoords::All | EagerCoords::None => BTreeSet::new(),
+    };
     let mut work: Vec<EagerTask> = Vec::new();
     for (ni, node) in nodes.iter().enumerate() {
         if selected.is_some_and(|paths| !paths.contains(&node.path)) {
             continue;
         }
         for (vi, var) in node.vars.iter().enumerate() {
-            if should_eager_fetch(var, eager_coords, drop_variables) {
+            let wanted = eager_coords == EagerCoords::All || compared.contains(&(ni, vi));
+            if should_eager_fetch(var, wanted, drop_variables) {
                 work.push((ni, vi, var.array.clone()));
             }
         }
@@ -2237,11 +2358,11 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::{
-        ChunkBudget, GridRefusal, MAX_LISTED_CHUNKS, RootCell, Run, ancestors_of, axis_chunk_sizes,
-        check_chunk_grid, eager_phase, edge_run, failed_walk, grid_chunk_sizes,
-        group_not_found_message, in_subtree, listed_chunk_sizes, map_group_open_err,
-        normalize_path, open_array, open_group, parent_of, should_eager_fetch, uniform,
-        var_signature, walk_icechunk_session_snapshot, walk_icechunk_with_ancestors,
+        ChunkBudget, EagerCoords, GridRefusal, MAX_LISTED_CHUNKS, RootCell, Run, ancestors_of,
+        axis_chunk_sizes, check_chunk_grid, compared_coords, eager_phase, edge_run, failed_walk,
+        grid_chunk_sizes, group_not_found_message, in_subtree, listed_chunk_sizes,
+        map_group_open_err, normalize_path, open_array, open_group, parent_of, should_eager_fetch,
+        uniform, var_signature, walk_icechunk_session_snapshot, walk_icechunk_with_ancestors,
         walk_recursive, walk_with_ancestors,
     };
     use crate::array::zarrs_dtype_to_numpy_str;
@@ -2462,21 +2583,22 @@ mod tests {
             let semaphore = Arc::new(Semaphore::new(4));
             let drop_y: BTreeSet<String> = ["y".to_string()].into();
             for (eager_coords, drops, expected) in [
-                (true, no_drops(), vec!["label", "x", "y"]),
-                (true, drop_y.clone(), vec!["label", "x"]),
-                (false, no_drops(), vec![]),
-                (false, drop_y, vec![]),
+                (EagerCoords::All, no_drops(), vec!["label", "x", "y"]),
+                (EagerCoords::All, drop_y.clone(), vec!["label", "x"]),
+                (EagerCoords::Compared, no_drops(), vec![]),
+                (EagerCoords::None, no_drops(), vec![]),
+                (EagerCoords::None, drop_y, vec![]),
             ] {
                 let mut nodes = walk_fresh(&walk_store, "/", &semaphore, true, true, None)
                     .await
                     .expect("walk");
                 store.reset();
-                eager_phase(&semaphore, &mut nodes, eager_coords, &drops, None)
+                eager_phase(&semaphore, &mut nodes, eager_coords, "/", &drops, None)
                     .await
                     .expect("eager phase");
                 let mut fetched = eager_names(&nodes[0]);
                 fetched.sort_unstable();
-                let case = format!("eager_coords={eager_coords} drops={drops:?}");
+                let case = format!("eager_coords={eager_coords:?} drops={drops:?}");
                 assert_eq!(fetched, expected, "{case}");
                 // One request per fetched variable (each is one chunk), so
                 // nothing else, no string scalar or data var, is requested.
@@ -2506,7 +2628,7 @@ mod tests {
                     true,
                     false,
                     Some(&glob),
-                    true,
+                    EagerCoords::All,
                     &no_drops(),
                 )
                 .await
@@ -2522,6 +2644,114 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// A variable: its name, dimensions and the length of each of them.
+    type Var<'a> = (&'a str, &'a [&'a str], u64);
+
+    /// The coords of `nodes` (each a group path and its variables) that
+    /// `compared_coords` picks, as sorted array paths.
+    fn compared(
+        nodes: &[(&str, &[Var])],
+        root: &str,
+        drops: &BTreeSet<String>,
+        selected: Option<&BTreeSet<String>>,
+    ) -> Vec<String> {
+        let nodes: Vec<NodeData> = nodes
+            .iter()
+            .map(|(path, vars)| NodeData {
+                path: (*path).to_string(),
+                attrs: BTreeMap::new(),
+                vars: vars
+                    .iter()
+                    .map(|(name, dims, len)| {
+                        var_meta(name, dims, "float64", &vec![*len; dims.len()])
+                    })
+                    .collect(),
+            })
+            .collect();
+        let mut paths: Vec<String> = compared_coords(&nodes, root, drops, selected)
+            .into_iter()
+            .map(|(ni, vi)| {
+                let node = nodes[ni].path.trim_end_matches('/');
+                format!("{node}/{}", nodes[ni].vars[vi].name())
+            })
+            .collect();
+        paths.sort_unstable();
+        paths
+    }
+
+    #[test]
+    fn compared_coords_are_the_copies_and_their_originals() {
+        let t: Var = ("t", &["t"], 4);
+        let x: Var = ("x", &["x"], 4);
+        let t_on_k: Var = ("t", &["k"], 4);
+        let data: Var = ("v", &["t"], 4);
+        let none: [&str; 0] = [];
+
+        // Siblings with coords of one name are never compared.
+        let siblings: &[(&str, &[_])] = &[("/", &[]), ("/a", &[t, x]), ("/b", &[t, x])];
+        assert_eq!(compared(siblings, "/", &no_drops(), None), none);
+
+        // Only the copy and the nearest original, past a group without one.
+        let copies: &[(&str, &[_])] = &[
+            ("/", &[]),
+            ("/a", &[t, x]),
+            ("/a/b", &[data]),
+            ("/a/b/c", &[t]),
+            ("/d", &[t]),
+        ];
+        assert_eq!(
+            compared(copies, "/", &no_drops(), None),
+            ["/a/b/c/t", "/a/t"]
+        );
+        assert_eq!(
+            compared(copies, "/a/", &no_drops(), None),
+            ["/a/b/c/t", "/a/t"]
+        );
+        // A tree that starts at the copy, or below the original.
+        assert_eq!(compared(copies, "/a/b/c", &no_drops(), None), none);
+        // Dropped variables and groups the glob leaves out are not in it.
+        assert_eq!(compared(copies, "/", &["t".to_string()].into(), None), none);
+        let selected = ["/".to_string(), "/d".to_string()].into();
+        assert_eq!(compared(copies, "/", &no_drops(), Some(&selected)), none);
+
+        // A group below shadows `t`: its index is taken off on the way up.
+        let shadow: &[(&str, &[_])] = &[
+            ("/", &[t, x]),
+            ("/a", &[t, x]),
+            ("/a/b", &[t_on_k]),
+            ("/c", &[t]),
+        ];
+        assert_eq!(compared(shadow, "/", &no_drops(), None), ["/a/x", "/x"]);
+    }
+
+    /// A `group=` open whose walk also returns the group's ancestors: they
+    /// are merged onto the group, which reads nothing, and the groups below
+    /// are compared with the result.
+    #[test]
+    fn compared_coords_follow_the_merge_of_the_ancestors() {
+        let t: Var = ("t", &["t"], 4);
+        let t_on_k: Var = ("t", &["k"], 4);
+        let none: [&str; 0] = [];
+        let walk = |root_vars: &[Var]| {
+            compared(
+                &[("/a", root_vars), ("/a/b", &[t]), ("/", &[t])],
+                "/a",
+                &no_drops(),
+                None,
+            )
+        };
+        assert_eq!(walk(&[]), ["/a/b/t", "/t"]);
+        assert_eq!(walk(&[("v", &["t"], 4)]), ["/a/b/t", "/t"]);
+        // The group's own copy wins over the ancestor's.
+        assert_eq!(walk(&[t]), ["/a/b/t", "/a/t"]);
+        // The ancestor's `t` is left out of the merge.
+        assert_eq!(walk(&[t_on_k]), none);
+        assert_eq!(walk(&[("v", &["t"], 3)]), none);
+        // The group alone: its copy is merged over, not compared.
+        let alone: &[(&str, &[_])] = &[("/a", &[t]), ("/", &[t])];
+        assert_eq!(compared(alone, "/a", &no_drops(), None), none);
     }
 
     #[test]
@@ -4921,7 +5151,7 @@ mod tests {
                     true,
                     ancestors,
                     None,
-                    false,
+                    EagerCoords::None,
                     &no_drops(),
                 )
                 .await
