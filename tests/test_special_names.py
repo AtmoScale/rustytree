@@ -18,6 +18,7 @@ icechunk). zarr-python reads them, and xarray writes one: a variable named
 
 from __future__ import annotations
 
+import json
 import sys
 import unicodedata
 from pathlib import Path
@@ -220,6 +221,26 @@ def test_absent_name_is_a_key_error(tmp_path: Path, group: str, consolidated: bo
         xr.open_dataset(str(path), engine="rustytree", group=group)
     with pytest.raises(KeyError):
         xr.open_datatree(str(path), engine="rustytree", group=group)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="other systems allow these names")
+@pytest.mark.parametrize("name", ["s*", "time:mean", "a\\b"])
+def test_lost_chunks_of_a_name_windows_forbids_are_an_error(tmp_path: Path, name: str) -> None:
+    """A store written elsewhere and copied to Windows, which cannot hold the
+    directory of ``name``: its consolidated metadata still lists the array.
+    The read fails, where a missing chunk would read as the fill value."""
+    path = _write_plain(tmp_path / "store.zarr", {"/": _dataset("lost")}, True)
+    (path / "lost").rename(path / "renamed")
+    root = path / "zarr.json"
+    metadata = json.loads(root.read_text())
+    nodes = metadata["consolidated_metadata"]["metadata"]
+    nodes[name] = nodes.pop("lost")
+    root.write_text(json.dumps(metadata))
+
+    actual = xr.open_dataset(str(path), engine="rustytree")
+    assert actual["other"].values.tolist() == [4, 5, 6]
+    with pytest.raises(ValueError, match="Windows allows no file of this name"):
+        actual[name].load()
 
 
 # ---- Names starting with `__` (#153) ---------------------------------------
