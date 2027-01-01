@@ -13,7 +13,7 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ### Added
 
-- rustytree reads every data type that zarr-python has ([#344]). New are
+- rustytree reads every data type that zarr-python has ([#345]). New are
   `float16`, `complex64`, `complex128`, numpy `datetime64` and `timedelta64`
   stored as such, fixed-length bytes (numpy `S`), raw bytes (numpy `V`),
   variable-length bytes and structured types, with the values and dtypes of
@@ -25,7 +25,7 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 ### Fixed
 
 - A complex `_FillValue` attribute, as xarray writes it, is decoded, as
-  `engine="zarr"` does ([#344]). It was left as a list of two strings.
+  `engine="zarr"` does ([#345]). It was left as a list of two strings.
 
 ## [0.11.0] - 2026-12-30
 
@@ -3908,4 +3908,4 @@ below.
 [#339]: https://github.com/AtmoScale/rustytree/pull/339
 [#341]: https://github.com/AtmoScale/rustytree/pull/341
 [#342]: https://github.com/AtmoScale/rustytree/pull/342
-[#344]: https://github.com/AtmoScale/rustytree/pull/344
+[#345]: https://github.com/AtmoScale/rustytree/pull/345
