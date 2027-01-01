@@ -1245,7 +1245,10 @@ def test_reopen_with_new_environment_credentials_reads_with_them(
     assert _chunk_signers(s3) == {"OLDKEYID289"}
     np.testing.assert_array_equal(read_big("NEWKEYID289"), 2.0 * _BIG)
     assert _chunk_signers(s3) == {"NEWKEYID289"}
-    assert [request for request in s3.signers if request[1] != "NEWKEYID289"] == []
+    # icechunk loads the other manifests in the background, so one of the first
+    # open can still arrive during the second.
+    old = [key for key, signer in s3.signers if signer != "NEWKEYID289"]
+    assert [key for key in old if not key.startswith(f"{PREFIX}/manifests/")] == []
 
 
 def _move_main(s3: S3Stub, repo: Repo, scale: float) -> str:

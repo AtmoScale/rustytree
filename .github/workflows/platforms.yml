@@ -1,12 +1,27 @@
 name: Platforms
 
+# The whole test suite on Windows and on a Mac with an Apple chip; ci.yml runs
+# it on Linux. It runs after each merge and not on every pull request: it takes
+# about 15 minutes, and GitHub has few macOS runners. The pull requests it does
+# run on change the dependencies, which are the likeliest to break a platform,
+# or this file. It is not a required check.
 on:
   push:
-    branches: ["claude/project-thread-kg73qv"]
+    branches: [main]
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - pyproject.toml
+      - rust-toolchain.toml
+      - .github/workflows/platforms.yml
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# Only the newest commit matters, on main too: a merge that follows another one
+# within minutes stops its run.
 concurrency:
   group: platforms-${{ github.ref }}
   cancel-in-progress: true
@@ -15,6 +30,7 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
   CARGO_INCREMENTAL: 0
+  # As in ci.yml: a smaller and faster build.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 defaults:
@@ -22,10 +38,12 @@ defaults:
     shell: bash
 
 jobs:
+  # No Rust cache: the repository's cache space is limited, and entries of this
+  # workflow would push out those that keep ci.yml fast.
   test:
     name: tests on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -35,16 +53,10 @@ jobs:
       - name: Install Rust (rust-toolchain.toml)
         run: |
           rustup toolchain install --no-self-update
-          rustup default "$(rustup show active-toolchain | cut -d' ' -f1)"
           rustc --version
-      - id: python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: platforms-py-${{ steps.python.outputs.python-version }}
-          cache-on-failure: true
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Set up venv
         run: |
@@ -52,10 +64,14 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then bin=Scripts; else bin=bin; fi
           echo "$PWD/.venv/$bin" >> "$GITHUB_PATH"
           echo "VIRTUAL_ENV=$PWD/.venv" >> "$GITHUB_ENV"
-      - run: uv pip install maturin -r pyproject.toml --extra dev
-      - run: maturin develop
+      - name: Install maturin and the dev extras
+        run: uv pip install maturin -r pyproject.toml --extra dev
+      - name: Build extension (maturin develop)
+        run: maturin develop
       - name: pytest
-        run: python -m pytest tests -n logical -q --tb=short -rs --no-header
+        run: python -m pytest tests -n logical -q --tb=short -rs
+      # Without `extension-module`, as in ci.yml, so it needs libpython. Windows
+      # finds it on PATH, where setup-python puts it.
       - name: cargo test
         if: ${{ !cancelled() }}
         run: |

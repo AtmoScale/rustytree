@@ -29,6 +29,15 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   read of the others raised `NotImplementedError`. The `scale_offset` filter
   decodes `float16` too.
 
+- Wheels for Windows on Intel and AMD processors ([#349]), for Python 3.12 to
+  3.14: `pip install rustytree-xarray` no longer needs Rust there. The test suite
+  now runs on Windows, and on a Mac with an Apple chip, after each merge, and
+  the release workflow tries every wheel before it publishes it.
+- On Windows, `file:///C:/path/store.zarr` opens, the URL `Path.as_uri` gives
+  ([#349]). And a group whose name Windows forbids in a file name, such as `a*`,
+  raises `KeyError` there when a local store does not have it, not
+  `RuntimeError`.
+
 ### Changed
 
 - A read of part of an uncompressed shard holds less memory ([#346], #212,

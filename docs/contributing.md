@@ -51,7 +51,10 @@ cargo test
 
 CI runs the same chain on every push to `main` and every pull request
 ([`.github/workflows/ci.yml`](https://github.com/AtmoScale/rustytree/blob/main/.github/workflows/ci.yml)) against Python
-3.12 and 3.14.
+3.12 and 3.14, on Linux. The tests also run on Windows and on a Mac with an Apple
+chip ([`.github/workflows/platforms.yml`](https://github.com/AtmoScale/rustytree/blob/main/.github/workflows/platforms.yml)),
+on every push to `main` and on pull requests that change the dependencies. To run
+them on another branch, start that workflow by hand.
 
 ## Documentation site
 

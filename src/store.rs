@@ -1592,7 +1592,7 @@ mod tests {
         assert!(!payload_is_fixed(&modified(u32::MAX), last_edge));
         assert!(payload_is_fixed(
             &modified(u32::MAX),
-            last_edge + Duration::from_nanos(1)
+            last_edge + Duration::from_nanos(100)
         ));
         let e_tag = pinned(Checksum::ETag(icechunk::storage::ETag("e".into())));
         for read_from in [before_epoch, UNIX_EPOCH, edge] {

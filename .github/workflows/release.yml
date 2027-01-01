@@ -14,7 +14,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    branches: ["claude/project-thread-kg73qv"] # TEMPORARY
   workflow_dispatch:
 
 # Read-only for every job that does not declare its own `permissions:`. The
