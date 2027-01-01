@@ -27,7 +27,7 @@ import numpy as np
 import pytest
 import xarray as xr
 import zarr
-from conftest import write_icechunk
+from conftest import needs_file_names, write_icechunk
 
 #: One name per class of character. `%C3%A9` is a literal name, not an
 #: encoded `é`; `x#1` is the form `LocalFileSystem` treats specially in file
@@ -83,7 +83,7 @@ def _write_plain(path: Path, tree: dict[str, xr.Dataset], consolidated: bool) ->
 
 @pytest.mark.parametrize("consolidated", [True, False], ids=["consolidated", "unconsolidated"])
 @pytest.mark.parametrize("kind", ["group", "nested", "array"])
-@pytest.mark.parametrize("name", list(NAMES.values()), ids=list(NAMES))
+@pytest.mark.parametrize("name", needs_file_names(list(NAMES.values())), ids=list(NAMES))
 def test_plain_store_matches_engine_zarr(
     tmp_path: Path, name: str, kind: str, consolidated: bool
 ) -> None:
@@ -204,12 +204,16 @@ def test_absent_name_is_a_key_error(tmp_path: Path, group: str, consolidated: bo
     path = _write_plain(tmp_path / "store.zarr", tree, consolidated)
     if "\x00" in group and not consolidated:
         # zarr-python's local store raises `ValueError: embedded null byte`
+        # (on Windows, `embedded null character`)
         # for a NUL in a key, so `engine="zarr"` gives no `KeyError` to
         # compare with here; rustytree still reports the group missing.
-        with pytest.raises(ValueError, match="null byte"):
+        with pytest.raises(ValueError, match="null (byte|character)"):
             xr.open_dataset(path, engine="zarr", group=group)
     else:
-        with pytest.raises(KeyError):
+        # Windows refuses to look up a name it forbids, and zarr-python passes
+        # that on.
+        refused = sys.platform == "win32" and not consolidated and set(group) & set("\t\n")
+        with pytest.raises(OSError if refused else KeyError):
             xr.open_dataset(path, engine="zarr", group=group)
 
     with pytest.raises(KeyError):

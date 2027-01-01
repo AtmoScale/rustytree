@@ -102,8 +102,10 @@ def test_explicit_group_root_is_default(tiny_zarr_store: Path) -> None:
 
 
 def test_file_url_scheme_accepted(tiny_zarr_store: Path) -> None:
-    tree = open_datatree(f"file://{tiny_zarr_store}")
-    assert "/" in tree
+    """Both the path as it is and `Path.as_uri`, which on Windows gives
+    `file:///C:/...`."""
+    for url in (f"file://{tiny_zarr_store}", tiny_zarr_store.as_uri()):
+        assert "/" in open_datatree(url)
 
 
 def test_recursive_walk_finds_all_groups(multilevel_zarr_store: Path) -> None:

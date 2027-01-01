@@ -960,12 +960,19 @@ def test_other_failures_of_a_local_path_keep_their_type(repo: Repo, tmp_path: Pa
     with pytest.raises(ValueError, match="select a version of an icechunk repository"):
         xr.open_datatree(str(empty), engine="rustytree", tag="v1")
     # A path that cannot be checked (here, below a regular file) is not known
-    # to be absent.
+    # to be absent. Windows answers that it is absent.
     file = tmp_path / "file"
     file.write_text("x")
-    with pytest.raises(OSError, match="failed to open local filesystem"):
+    windows = sys.platform == "win32"
+    with pytest.raises(
+        KeyError if windows else OSError,
+        match="no icechunk repository" if windows else "failed to open local filesystem",
+    ):
         xr.open_datatree(str(file / "repo"), engine="rustytree", branch="main")
-    with pytest.raises(ValueError, match="select a version of an icechunk repository"):
+    with pytest.raises(
+        KeyError if windows else ValueError,
+        match="no icechunk repository" if windows else "select a version of an icechunk repository",
+    ):
         xr.open_datatree(str(file / "repo"), engine="rustytree", tag="v1")
     # A repository that cannot be read.
     (repo.path / "repo").write_bytes(b"junk")
@@ -1238,7 +1245,7 @@ def test_reopen_with_new_environment_credentials_reads_with_them(
     assert _chunk_signers(s3) == {"OLDKEYID289"}
     np.testing.assert_array_equal(read_big("NEWKEYID289"), 2.0 * _BIG)
     assert _chunk_signers(s3) == {"NEWKEYID289"}
-    assert {signer for _, signer in s3.signers} == {"NEWKEYID289"}
+    assert [request for request in s3.signers if request[1] != "NEWKEYID289"] == []
 
 
 def _move_main(s3: S3Stub, repo: Repo, scale: float) -> str:

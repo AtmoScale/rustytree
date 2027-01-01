@@ -15,6 +15,7 @@ it. Every open is compared with
 
 from __future__ import annotations
 
+import sys
 import urllib.parse
 from collections import Counter
 from pathlib import Path
@@ -23,7 +24,7 @@ import numpy as np
 import pytest
 import xarray as xr
 from conftest import S3_BUCKET as BUCKET
-from conftest import S3Stub, rustytree_requests, s3_options
+from conftest import S3Stub, needs_file_names, rustytree_requests, s3_options
 
 #: One name per class of character: some `object_store` leaves alone, the
 #: rest it percent-encodes. `%41` and `%C3%A9` are literal names, not
@@ -102,7 +103,7 @@ def test_store_under_prefix_matches_engine_zarr(s3: S3Stub, tmp_path: Path, pref
 
 @pytest.mark.parametrize("prefix", ["", "store.zarr"], ids=["bucket-root", "prefixed"])
 @pytest.mark.parametrize("consolidated", [True, False], ids=["consolidated", "unconsolidated"])
-@pytest.mark.parametrize("name", list(NAMES.values()), ids=list(NAMES))
+@pytest.mark.parametrize("name", needs_file_names(list(NAMES.values())), ids=list(NAMES))
 def test_names_are_literal_keys(
     s3: S3Stub, tmp_path: Path, name: str, consolidated: bool, prefix: str
 ) -> None:
@@ -154,6 +155,7 @@ def test_bucket_root_store_requests_name_keys_directly(s3: S3Stub, tmp_path: Pat
     assert not missing, sorted(objects)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows file names cannot hold a tab")
 @pytest.mark.parametrize("consolidated", [True, False], ids=["consolidated", "unconsolidated"])
 def test_control_character_name_is_a_clear_error(
     s3: S3Stub, tmp_path: Path, consolidated: bool

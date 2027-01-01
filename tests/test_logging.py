@@ -463,7 +463,7 @@ def s3_from_env_session(
     work = tiny_icechunk_repo.parent
     session_bytes = _write_session_bytes(storage, work / "session-from-env.bin")
     token_file = work / "container-token"
-    token_file.write_text(CONTAINER_TOKEN + "\n")
+    token_file.write_text(CONTAINER_TOKEN + "\n", newline="\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith("AWS_")}
     env.update(
         AWS_CONFIG_FILE=str(work / "no-aws-config"),
