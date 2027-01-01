@@ -14,7 +14,7 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 ### Added
 
 - Plain Zarr v3 stores open from `gs://` URLs (`gcs://` is the same) and from
-  `https://` and `http://` URLs ([#NNN]). They raised `ValueError: unsupported
+  `https://` and `http://` URLs ([#344]). They raised `ValueError: unsupported
   URL scheme`. On Google Cloud Storage, pass `storage_options={"anon": True}` for
   a public bucket; otherwise the credentials come from `storage_options`, the
   environment or gcloud. A store on a web server needs consolidated metadata,
@@ -24,7 +24,7 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 ### Changed
 
 - The error for a `storage_options` value that is not a boolean starts with
-  `storage option`, not `s3 storage option` ([#NNN]).
+  `storage option`, not `s3 storage option` ([#344]).
 
 ## [0.11.0] - 2026-12-30
 
@@ -3907,3 +3907,4 @@ below.
 [#339]: https://github.com/AtmoScale/rustytree/pull/339
 [#341]: https://github.com/AtmoScale/rustytree/pull/341
 [#342]: https://github.com/AtmoScale/rustytree/pull/342
+[#344]: https://github.com/AtmoScale/rustytree/pull/344
