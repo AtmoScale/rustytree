@@ -2652,7 +2652,7 @@ where
 /// It costs the batches that wait, which pile up when the calling thread
 /// copies more slowly than the decode threads decode. An uncompressed shard,
 /// or a small share of a compressed one, saves nothing and peaked higher
-/// streamed (`docs/architecture.md`, *Memory*).
+/// streamed (`docs/architecture/concurrency.md`).
 fn streams_batches(encoded: usize, held: usize, batch: usize, waiting: usize) -> bool {
     held.saturating_sub(encoded) > batch.saturating_mul(waiting)
 }

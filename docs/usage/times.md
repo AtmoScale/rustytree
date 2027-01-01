@@ -159,7 +159,7 @@ variable. Dates that fit `datetime64[ns]` after such a reference date give no su
 
 **Groups of one layout.** An `open_datatree` of more than one group runs
 xarray's decode once per group layout and replays it for the other groups of
-that layout (see *Decode plans* in `docs/architecture.md`). One layout means
+that layout (see [Decode plans](../architecture/decode-plans.md)). One layout means
 the same variable names, dtypes, dimension names and attributes. The tree is the
 same.
 
@@ -175,7 +175,7 @@ so the warnings described above for default decoding are unchanged. This
 covers the cases above where metadata cannot decide, and a coder with
 `infer_dtype="data"`. Warnings issued when a variable or a group Dataset is
 constructed (such as xarray's "Duplicate dimension names") still come for
-every group (see *Decode plans* in `docs/architecture.md`).
+every group (see [Decode plans](../architecture/decode-plans.md)).
 
 ## Encoding
 
