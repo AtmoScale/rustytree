@@ -295,16 +295,14 @@ def test_a_wrapping_index_entry_fails_a_whole_shard_read(
 
 @pytest.mark.parametrize("name", [name for name in LAYOUTS if name.startswith("wide")])
 def test_which_way_a_large_lone_shard_is_decoded(corrupt: xr.Dataset, name: str) -> None:
-    """Every 2nd row of a large shard is decoded inner chunk by inner chunk,
-    all rows but one whole by zarrs: of an uncompressed shard because it
-    would hold no less, of strings because the read takes over half of it
-    (#210). The error tells: only rustytree's own index lookup, which a
-    whole decode does not make, names the inner chunk. The requests cannot:
-    both ways fetch the shard with one."""
-    for read, error in [
-        ("one shard stepped", "an invalid byte range"),
-        ("one shard cut", "out-of-bounds bytes"),
-    ]:
+    """Every 2nd row of a large shard is read inner chunk by inner chunk. So
+    are all rows but one of an uncompressed shard, which is copied from as it
+    is stored (#243), while strings are decoded whole by zarrs, because the
+    read takes over half of them (#210). The error tells: only rustytree's own
+    index lookup, which a whole decode does not make, names the inner chunk.
+    The requests cannot: both ways fetch the shard with one."""
+    cut = "out-of-bounds bytes" if name == "wide_strings" else "an invalid byte range"
+    for read, error in [("one shard stepped", "an invalid byte range"), ("one shard cut", cut)]:
         sel = {f"{name}_{dim}": value for dim, value in READS[read].items()}
         with pytest.raises(ValueError, match=error):
             corrupt[name].isel(sel).values

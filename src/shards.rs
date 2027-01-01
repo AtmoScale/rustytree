@@ -180,6 +180,9 @@ pub(crate) struct Shards {
 struct Layout {
     inner_shape: Vec<NonZeroU64>,
     inner_codecs: Arc<CodecChain>,
+    /// Whether an inner chunk is stored as its elements, uncompressed: its
+    /// only codec is `bytes`.
+    stores_elements: bool,
     index_codecs: CodecChain,
     index_location: ShardingIndexLocation,
 }
@@ -211,6 +214,7 @@ impl Shards {
                 CodecChain::from_metadata(&v1.codecs).ok()?,
                 array,
             )),
+            stores_elements: matches!(v1.codecs.as_slice(), [only] if only.name() == "bytes"),
             index_codecs: CodecChain::from_metadata(&v1.index_codecs).ok()?,
             index_location: v1.index_location,
         };
@@ -260,6 +264,12 @@ impl Shards {
     /// The codecs of every inner chunk.
     pub(crate) fn inner_codecs(&self) -> &Arc<CodecChain> {
         &self.layout.inner_codecs
+    }
+
+    /// Whether an inner chunk is stored as its elements, uncompressed (its
+    /// only codec is `bytes`), so that decoding one is a copy.
+    pub(crate) fn stores_elements(&self) -> bool {
+        self.layout.stores_elements
     }
 
     /// The decoded size an inner chunk must reach for a shard read whole to

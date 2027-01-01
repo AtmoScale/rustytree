@@ -78,6 +78,12 @@ ARRAYS: dict[str, tuple[str, dict[str, Any], bool]] = {
     },
     "bool": ("bool", {}, False),
     "utf32": ("<U4", {}, False),
+    # Uncompressed, so copied from the shard as it is stored (#212).
+    "raw": ("float64", {"compressors": None}, False),
+    "raw_big": ("int16", {"compressors": None, "serializer": BytesCodec(endian="big")}, False),
+    "raw_bool": ("bool", {"compressors": None}, False),
+    "raw_utf32": ("<U4", {"compressors": None}, False),
+    "raw_gaps": ("float64", {"compressors": None}, True),
     "strings": ("string", {}, False),
     # Inner chunk (1, 0) (row 1, the first inner chunk of columns) and the
     # whole of shard 1 (rows 4:8) hold the fill value only, so zarr-python
@@ -417,6 +423,29 @@ def test_points_across_an_axis_of_a_lone_shard_match_zarr_engine(
     assert_same_array(actual, expected, f"{name}[{along}] at {count} points")
 
 
+@pytest.mark.parametrize("name", ["raw", "zstd"])
+def test_inner_chunks_of_several_pieces_match_zarr_engine(
+    cube_stores: tuple[Any, Any], name: str
+) -> None:
+    """Inner chunks of 512 KiB, which an uncompressed shard is copied from in
+    pieces of 64 KiB (#212), cut and stepped along each axis and by points on
+    two axes, from one shard and from two."""
+    source, zarr_store = cube_stores
+    actual, expected = _open(source, "rustytree")[name], _open(zarr_store, "zarr")[name]
+    # Points on two axes, a row of 256 each: more elements than shard 0 has, so
+    # over half of it is taken, from every inner chunk.
+    times = np.random.default_rng(212).integers(0, 64, 20_000)
+    columns = np.random.default_rng(213).integers(0, 256, 20_000)
+    for isel in (
+        {"t": _points(times), "y": _points(columns)},
+        {"t": slice(0, 65)},
+        {"t": slice(1, 64), "y": slice(3, 250), "x": slice(None, None, 5)},
+        {"t": slice(0, 128, 2), "y": slice(1, None, 70)},
+        {"t": slice(0, 64), "y": [0, 63, 64, 255], "x": slice(7, 9)},
+    ):
+        assert_same_array(actual.isel(isel).values, expected.isel(isel).values, f"{name}[{isel}]")
+
+
 def _write_large_layout(root: zarr.Group) -> None:
     """Two shards of 32 MiB of `float32` (2048 x 4096 each), in inner
     chunks of 16 x 4096 (256 KiB), of whole numbers that are mostly 0,
@@ -548,6 +577,41 @@ def test_a_lone_shard_is_decoded_inner_chunk_by_inner_chunk(big_inner_chunks: An
     assert growth_mb < 112, (
         f"reading a 64 MiB shard of 1 MiB inner chunks less one element grew peak RSS by "
         f"{growth_mb:.0f} MiB"
+    )
+
+
+@needs_proc_clear_refs
+def test_an_uncompressed_shard_is_copied_from_as_it_is_stored(tmp_path: Path) -> None:
+    """An uncompressed 64 MiB shard of 8 MiB inner chunks, plus one element of
+    the next: the read holds the fetched shard and its output, 128 MiB, and
+    copies from one to the other in small pieces (#212). Decoded into parts,
+    each decode thread also kept the inner chunks it had decoded and
+    converted. Measured with `RAYON_NUM_THREADS=4` on a 4-CPU cloud machine,
+    release builds, three runs each: 129.1 to 129.3 MiB here, against 184.6 to
+    192.7 before (`main` at `f2b925e`).
+    """
+    big = 2 * 2**20
+
+    def write(root: zarr.Group) -> None:
+        arr = root.create_array(
+            "big",
+            shape=(_BIG_SHARD + big,),
+            chunks=(big,),
+            shards=(_BIG_SHARD,),
+            dtype="float32",
+            compressors=None,
+            fill_value=0.0,
+            dimension_names=("t",),
+        )
+        arr[...] = np.arange(1, _BIG_SHARD + big + 1, dtype=np.float32)
+
+    source, _ = write_store("vanilla", tmp_path, write)
+    growth_mb, result_mb = peak_read_growth(
+        source, "big", {"t": slice(0, _BIG_SHARD + 1)}, mask_and_scale=False
+    )
+    assert result_mb == pytest.approx(64, abs=0.01)
+    assert growth_mb < 144, (
+        f"reading an uncompressed 64 MiB shard grew peak RSS by {growth_mb:.0f} MiB"
     )
 
 
