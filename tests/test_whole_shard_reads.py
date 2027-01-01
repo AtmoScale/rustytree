@@ -65,7 +65,9 @@ def _fill(dtype: str) -> Any:
         return False
     if dtype in ("string", "<U4"):
         return ""
-    return 7
+    if dtype == "S4":
+        return b""
+    return np.datetime64(7, "s") if dtype == "datetime64[s]" else 7
 
 
 #: name: (dtype, extra arguments of `create_array`, with gaps)
@@ -83,6 +85,14 @@ ARRAYS: dict[str, tuple[str, dict[str, Any], bool]] = {
     "raw_big": ("int16", {"compressors": None, "serializer": BytesCodec(endian="big")}, False),
     "raw_bool": ("bool", {"compressors": None}, False),
     "raw_utf32": ("<U4", {"compressors": None}, False),
+    # These are read as their bytes (`numpy_types.rs`).
+    "raw_times": ("datetime64[s]", {"compressors": None}, False),
+    "raw_bytes": ("S4", {"compressors": None}, False),
+    "raw_complex_big": (
+        "complex64",
+        {"compressors": None, "serializer": BytesCodec(endian="big")},
+        False,
+    ),
     "raw_gaps": ("float64", {"compressors": None}, True),
     "strings": ("string", {}, False),
     # Inner chunk (1, 0) (row 1, the first inner chunk of columns) and the

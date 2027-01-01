@@ -11,6 +11,17 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ## [Unreleased]
 
+### Added
+
+- rustytree reads every data type that zarr-python has ([#345]). New are
+  `float16`, `complex64`, `complex128`, numpy `datetime64` and `timedelta64`
+  stored as such, fixed-length bytes (numpy `S`), raw bytes (numpy `V`),
+  variable-length bytes and structured types, with the values and dtypes of
+  `engine="zarr"`. One array of fixed-length or raw bytes, of a structured type
+  or of `datetime64` or `timedelta64` failed the open of the whole tree, and a
+  read of the others raised `NotImplementedError`. The `scale_offset` filter
+  decodes `float16` too.
+
 ### Changed
 
 - A read of part of an uncompressed shard holds less memory ([#346], #212,
@@ -21,6 +32,11 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   1 MiB and up to 193 with 8 MiB. Reads of most of one shard are also faster
   (release builds, 4-CPU cloud machine, local store; the measurements are in
   `docs/architecture.md`). Values and requests are unchanged.
+
+### Fixed
+
+- A complex `_FillValue` attribute, as xarray writes it, is decoded, as
+  `engine="zarr"` does ([#345]). It was left as a list of two strings.
 
 ## [0.11.0] - 2026-12-30
 
@@ -3903,4 +3919,5 @@ below.
 [#339]: https://github.com/AtmoScale/rustytree/pull/339
 [#341]: https://github.com/AtmoScale/rustytree/pull/341
 [#342]: https://github.com/AtmoScale/rustytree/pull/342
+[#345]: https://github.com/AtmoScale/rustytree/pull/345
 [#346]: https://github.com/AtmoScale/rustytree/pull/346

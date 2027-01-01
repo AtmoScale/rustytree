@@ -3539,11 +3539,13 @@ name = "rustytree"
 version = "0.11.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "futures",
  "gribberish",
  "half",
  "icechunk",
+ "inventory",
  "numpy",
  "pyo3",
  "rmp-serde",
