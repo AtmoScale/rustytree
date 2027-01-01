@@ -42,9 +42,10 @@ async-trait = "0.1"
 chrono = "0.4"
 serde = { version = "1", features = ["derive"] }
 
-# Zarr v3 reader stack. Remote object_store backends (S3/GCS/Azure/HTTP)
-# land in a follow-up; this PR ships local-filesystem only for both the
-# vanilla and icechunk paths.
+# Zarr v3 reader stack. `zarrs_object_store`'s features are the kinds of
+# store rustytree opens by path or URL: local, S3, Google Cloud Storage and
+# web servers. icechunk enables them in `object_store` too, so they add no
+# crate to Cargo.lock.
 #
 # `object_store` is reached through `zarrs_object_store::object_store` (re-
 # exported) so we don't have to track its semver-incompatible version
@@ -67,7 +68,7 @@ serde = { version = "1", features = ["derive"] }
 zarrs = { version = "0.23.15", features = ["async", "pcodec", "zlib"] }
 zarrs_storage = { version = "0.4", features = ["async"] }
 unsafe_cell_slice = "0.2.2" # zarrs's disjoint-view output buffer (#97); already in Cargo.lock via zarrs
-zarrs_object_store = { version = "0.7", features = ["fs", "aws"] }
+zarrs_object_store = { version = "0.7", features = ["fs", "aws", "gcp", "http"] }
 serde_json = "1"
 base64 = "0.22" # fill values of `src/numpy_types.rs`; already in Cargo.lock via zarrs
 inventory = "0.3" # `src/numpy_types.rs` registers a data type with zarrs; already in Cargo.lock via zarrs

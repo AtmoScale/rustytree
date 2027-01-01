@@ -13,6 +13,7 @@
 use gribberish as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use icechunk::repository::VersionInfo;
 use numpy::PyArray1;
 use pyo3::Bound;
 use pyo3::IntoPyObjectExt;
@@ -23,6 +24,7 @@ use serde_json::Value as JsonValue;
 
 mod array;
 mod chunk_tasks;
+mod cloud_store;
 mod dtype_dispatch;
 mod error;
 mod fixed_scale_offset;
@@ -55,7 +57,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::array::{ZarrsArrayHandle, bytes_to_pyarray, strings_to_pyobject_array};
-use crate::error::Result;
+use crate::error::{Result, RustytreeError};
 use crate::node::{EagerElements, NodeData, VarMeta};
 use crate::store::{Pickling, StoreContents};
 use crate::url::StoreSpec;
@@ -84,7 +86,8 @@ pub(crate) const ICECHUNK_VERSION: &str = icechunk::format::format_constants::IC
 ///     pointing at an icechunk repository (auto-detected via the
 ///     `<root>/repo` + `<root>/snapshots/` heuristic), OR an `s3://` URL
 ///     pointing at an icechunk repository, which is never detected: the
-///     URL is one when `branch`, `tag` or `snapshot_id` is given (#289).
+///     URL is one when `branch`, `tag` or `snapshot_id` is given (#289), or
+///   - a `gs://` or `https://` URL pointing at a vanilla Zarr v3 store.
 ///
 /// `branch`, `tag` and `snapshot_id` (at most one) select the version of
 /// an icechunk repository given as a `str`: the tip of a branch, a tag or
@@ -100,7 +103,9 @@ pub(crate) const ICECHUNK_VERSION: &str = icechunk::format::format_constants::IC
 /// `storage_options` accepts the fsspec/xarray-style keys for `s3://`
 /// inputs (`region`, `endpoint`, `access_key_id`,
 /// `secret_access_key`, `session_token`, `allow_http`,
-/// `skip_signature` / alias `anon`). Unknown keys are rejected.
+/// `skip_signature` / alias `anon`); for `gs://` ones see
+/// `cloud_store::build_gcs`, and an `https://` URL takes none. Unknown keys
+/// are rejected.
 /// Ignored for `bytes` inputs (icechunk owns its own credentials via
 /// the user's session). For an icechunk `s3://` URL, array handles can
 /// be pickled when the credentials are anonymous or come from the
@@ -264,28 +269,7 @@ fn open_datatree<'py>(
 
     let (nodes, contents, pickling) = py.detach(move || -> Result<_> {
         runtime::handle().block_on(async {
-            // The source, and what its handles carry to be pickled with:
-            // nothing for a local or vanilla `s3://` store (no icechunk
-            // session to mirror), so those refuse to pickle.
-            let (walk_source, pickling) = match (&spec, &version) {
-                (StoreSpec::Local(p), version) => (
-                    store::build_local_store(p, version.as_ref()).await?,
-                    Pickling::Unsupported,
-                ),
-                // An icechunk repository, because a version of one is asked
-                // for (#289). Nothing is detected.
-                (StoreSpec::S3 { bucket, prefix }, Some(version)) => {
-                    let session_start = Instant::now();
-                    let opened =
-                        store::build_icechunk_s3(bucket, prefix, version, &options).await?;
-                    runtime::timing("session build", session_start);
-                    opened
-                }
-                (StoreSpec::S3 { bucket, prefix }, None) => (
-                    store::WalkSource::Vanilla(store::build_vanilla_s3(bucket, prefix, &options)?),
-                    Pickling::Unsupported,
-                ),
-            };
+            let (walk_source, pickling) = build_source(&spec, version.as_ref(), &options).await?;
             let contents = walk_source.contents();
             let nodes = walk::walk_recursive(
                 walk_source,
@@ -299,19 +283,77 @@ fn open_datatree<'py>(
                 &drop_variables,
             )
             .await
-            .map_err(|err| match (&spec, &version) {
-                // A vanilla store: name the missing object.
-                (StoreSpec::S3 { bucket, prefix }, None) => {
-                    let group = walk::failed_walk(&err, &group_path, ancestors);
-                    store::name_s3_not_found(err, bucket, prefix, &group)
-                }
-                _ => err,
+            .map_err(|err| {
+                let group = walk::failed_walk(&err, &group_path, ancestors);
+                explain_walk_error(err, &spec, version.is_some(), &group)
             })?;
             Ok((nodes, contents, pickling))
         })
     })?;
 
     nodes_to_pydict(py, &nodes, &pickling, &contents)
+}
+
+/// The store `spec` names, and what its handles carry to be pickled with:
+/// nothing for a local or vanilla remote store (no icechunk session to
+/// mirror), so those refuse to pickle.
+async fn build_source(
+    spec: &StoreSpec,
+    version: Option<&VersionInfo>,
+    options: &HashMap<String, String>,
+) -> Result<(store::WalkSource, Pickling)> {
+    Ok(match (spec, version) {
+        (StoreSpec::Local(p), version) => (
+            store::build_local_store(p, version).await?,
+            Pickling::Unsupported,
+        ),
+        // An icechunk repository, because a version of one is asked
+        // for (#289). Nothing is detected.
+        (StoreSpec::S3 { bucket, prefix }, Some(version)) => {
+            let session_start = Instant::now();
+            let opened = store::build_icechunk_s3(bucket, prefix, version, options).await?;
+            runtime::timing("session build", session_start);
+            opened
+        }
+        (StoreSpec::S3 { bucket, prefix }, None) => (
+            store::WalkSource::Vanilla(store::build_vanilla_s3(bucket, prefix, options)?),
+            Pickling::Unsupported,
+        ),
+        (StoreSpec::Gcs { .. } | StoreSpec::Http { .. }, Some(_)) => {
+            return Err(cloud_store::version_refused(spec));
+        }
+        (StoreSpec::Gcs { bucket, prefix }, None) => (
+            store::WalkSource::Vanilla(cloud_store::build_gcs(bucket, prefix, options)?),
+            Pickling::Unsupported,
+        ),
+        (StoreSpec::Http { url, query }, None) => (
+            store::WalkSource::Vanilla(cloud_store::build_http(url, query.as_deref(), options)?),
+            Pickling::Unsupported,
+        ),
+    })
+}
+
+/// `err`, of the walk of the store `spec` names, which failed at `group`. For
+/// a vanilla remote store it names the missing object, and says what may be
+/// wrong with the open.
+fn explain_walk_error(
+    err: RustytreeError,
+    spec: &StoreSpec,
+    icechunk: bool,
+    group: &str,
+) -> RustytreeError {
+    let Some(url) = spec.remote_url().filter(|_| !icechunk) else {
+        return err;
+    };
+    let (err, hint) = match spec {
+        StoreSpec::S3 { .. } => (err, store::ICECHUNK_URL_HINT),
+        StoreSpec::Gcs { .. } => (
+            cloud_store::hint_at_anon(err),
+            cloud_store::ICECHUNK_SESSION_HINT,
+        ),
+        StoreSpec::Http { .. } | StoreSpec::Local(_) => (err, ""),
+    };
+    store::name_not_found(err, &url, group, hint)
 }
 
 /// Convert a Python dict of `storage_options` into an owned
