@@ -1,6 +1,6 @@
 [package]
 name = "rustytree"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -59,6 +59,7 @@ serde = { version = "1", features = ["derive"] }
 # such data by delegating to zarr-python's numcodecs shim. `numcodecs.shuffle`
 # is always compiled by zarrs; the other common compressors (gzip, blosc, zstd,
 # crc32c) come from zarrs's default features, which we keep enabled.
+# `src/zlib.rs` registers `numcodecs.zlib` with the settings zarrs lacks (#350).
 #
 # `pcodec` enables `numcodecs.pcodec` (#335), the codec of Earthmover's public
 # ERA5 store. `src/pcodec.rs` registers it with one setting zarrs lacks.

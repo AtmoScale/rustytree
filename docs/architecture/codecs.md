@@ -51,6 +51,10 @@ only changes the `delta_spec` `no_op`, which numcodecs writes, to `none`, the
 older name of the same setting and the only one zarrs 0.23.15 knows. Reads do
 not use it.
 
+*`numcodecs.zlib`* (#350). `src/zlib.rs` does the same for the `level` of this
+codec, which zarrs 0.23.15 requires, from 0 to 9. numcodecs leaves it out when
+the writer gives none, and also takes -1. Reads do not use it either.
+
 *`scale_offset`*. zarrs 0.23.15 does not have this filter of Zarr v3, so
 `src/scale_offset.rs` is registered in the same way. It decodes
 `stored / scale + offset` in the dtype of the array and, as zarr-python

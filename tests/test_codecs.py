@@ -89,6 +89,35 @@ def test_numcodecs_zlib_decodes_to_written_values(
     np.testing.assert_array_equal(decoded, values)
 
 
+@pytest.mark.parametrize("kind", ["vanilla", "icechunk"])
+@pytest.mark.parametrize("shards", [None, (40,)], ids=["chunked", "sharded"])
+@pytest.mark.parametrize("config", [{}, {"level": -1}, {"level": 0}, {"level": 9}], ids=str)
+def test_every_level_of_numcodecs_zlib(
+    tmp_path: Path, config: dict, shards: tuple | None, kind: str
+) -> None:
+    """numcodecs writes no `level` by default, which failed the open (#350)."""
+    values = np.random.default_rng(0).normal(size=80)
+
+    def write(root: zarr.Group) -> None:
+        root.create_array(
+            "v",
+            shape=values.shape,
+            chunks=(20,),
+            shards=shards,
+            dtype="<f8",
+            compressors=[_numcodecs.Zlib(**config)],
+            dimension_names=("x",),
+        )[:] = values
+
+    source, store = write_store(kind, tmp_path, write)
+    expected = xr.open_dataset(store, engine="zarr", consolidated=False)["v"]
+    actual = xr.open_dataset(source, engine="rustytree")["v"]
+    assert actual.encoding["compressors"] == expected.encoding["compressors"]
+    for selection in ({}, {"x": slice(15, 45)}, {"x": [0, 59, 79]}):
+        a, b = actual.isel(selection).values, expected.isel(selection).values
+        assert_same_array(a, b, str(selection))
+
+
 @pytest.mark.parametrize("shards", [None, (40,)], ids=["chunked", "sharded"])
 @pytest.mark.parametrize(
     ("dtype", "astype", "offset", "scale"),
