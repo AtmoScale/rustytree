@@ -164,7 +164,7 @@ def test_missing_path_raises_oserror(tmp_path: Path) -> None:
 
 def test_unsupported_scheme_rejected_clearly() -> None:
     with pytest.raises(ValueError, match="unsupported URL scheme"):
-        open_datatree("gs://bucket/store.zarr")
+        open_datatree("az://bucket/store.zarr")
 
 
 def test_s3_unknown_storage_option_rejected() -> None:

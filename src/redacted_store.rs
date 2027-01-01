@@ -4,7 +4,8 @@
 //! `object_store` puts the body of a refused request in its error. A server
 //! can repeat there what the request carried: S3 names the access key id of
 //! a request whose signature does not match, and its canonical request,
-//! which holds the session token. A plain `s3://` store built with such keys
+//! which holds the session token. A plain `s3://` store built with such keys,
+//! a `gs://` one with a token or a key, or an `https://` one with a query string
 //! is wrapped in [`redacting`], so every error it returns, on the open and
 //! on each read after it, has them replaced by `<redacted>`, by the function
 //! the open of an icechunk repository by URL uses

@@ -35,7 +35,7 @@ import pytest
 import xarray as xr
 import zarr
 from conftest import S3_BUCKET as BUCKET
-from conftest import S3Stub, all_text_of, handle_of, s3_endpoint
+from conftest import S3Stub, all_text_of, handle_of, s3_endpoint, s3_options
 
 import rustytree
 
@@ -589,7 +589,7 @@ def test_a_virtual_chunk_read_at_open_is_shown_without_its_secrets(
     [
         (
             f"https://{USERINFO}@host.example/store.zarr{SIGNED}",
-            "https://<redacted>@host.example/store.zarr?<redacted>",
+            "a user name or password in the URL is not supported",
         ),
         (f"gs://bucket/store.zarr{SIGNED}", "gs://bucket/store.zarr?<redacted>"),
         (f"s3://{BUCKET}/nothing{SIGNED}", f"s3://{BUCKET}/nothing?<redacted>"),
@@ -602,11 +602,10 @@ def test_the_url_of_an_open_is_shown_without_its_secrets(
     shown: str,
     failure: Failure,
 ) -> None:
-    """On main: rustytree opens no `https://` store and says so, naming
-    the URL it was given, a presigned one whole. An `s3://` URL has no query
-    string (a `?` is part of the key), so the missing object was named whole
-    too."""
-    options = _anonymous(s3_endpoint(s3)) if url.startswith("s3://") else None
+    """A user name in an `https://` URL is refused, without naming the URL. An
+    `s3://` or `gs://` URL has no query string (a `?` is part of the key), so
+    the missing object was named whole, on main."""
+    options = None if url.startswith("https://") else s3_options(s3)
     message = failure(lambda: _open(options, url))
     assert shown in message
 

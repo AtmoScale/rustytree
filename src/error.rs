@@ -47,7 +47,7 @@ pub(crate) enum RustytreeError {
     /// consolidated metadata of the store's root group, which the open
     /// trusts (#199): the store may hold it, the map is older. Its own
     /// variant, so that no caller can take it for a group missing from the
-    /// store (`store::name_s3_not_found` names the store's key for those).
+    /// store (`store::name_not_found` names the store's key for those).
     #[error(
         "group {0} is not in the consolidated metadata of /; pass consolidated=False to read \
          the store"

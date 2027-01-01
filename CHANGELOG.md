@@ -13,6 +13,13 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ### Added
 
+- Plain Zarr v3 stores open from `gs://` URLs (`gcs://` is the same) and from
+  `https://` and `http://` URLs ([#344]). They raised `ValueError: unsupported
+  URL scheme`. On Google Cloud Storage, pass `storage_options={"anon": True}` for
+  a public bucket; otherwise the credentials come from `storage_options`, the
+  environment or gcloud. A store on a web server needs consolidated metadata,
+  since a web server cannot list files: without it the open raises an error that
+  says so. See *Inputs* in `docs/getting-started.md`.
 - rustytree reads every data type that zarr-python has ([#345]). New are
   `float16`, `complex64`, `complex128`, numpy `datetime64` and `timedelta64`
   stored as such, fixed-length bytes (numpy `S`), raw bytes (numpy `V`),
@@ -21,6 +28,11 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   or of `datetime64` or `timedelta64` failed the open of the whole tree, and a
   read of the others raised `NotImplementedError`. The `scale_offset` filter
   decodes `float16` too.
+
+### Changed
+
+- The error for a `storage_options` value that is not a boolean starts with
+  `storage option`, not `s3 storage option` ([#344]).
 
 ### Fixed
 
@@ -3908,4 +3920,5 @@ below.
 [#339]: https://github.com/AtmoScale/rustytree/pull/339
 [#341]: https://github.com/AtmoScale/rustytree/pull/341
 [#342]: https://github.com/AtmoScale/rustytree/pull/342
+[#344]: https://github.com/AtmoScale/rustytree/pull/344
 [#345]: https://github.com/AtmoScale/rustytree/pull/345

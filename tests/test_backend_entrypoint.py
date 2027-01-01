@@ -133,7 +133,7 @@ def test_open_does_not_fetch_chunks(tiny_zarr_store: Path) -> None:
 
 def test_unsupported_scheme_propagates_clearly() -> None:
     with pytest.raises(ValueError, match="unsupported URL scheme"):
-        xr.open_datatree("gs://bucket/store.zarr", engine="rustytree")
+        xr.open_datatree("az://bucket/store.zarr", engine="rustytree")
 
 
 # ---- _RustyDataStore shim ----
