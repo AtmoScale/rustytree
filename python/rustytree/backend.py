@@ -683,7 +683,8 @@ def _rust_source_and_options(
     ``storage_options`` it is given with it.
 
     ``storage_options`` is meaningful only for ``s3://`` URLs (a vanilla
-    store, or an icechunk repository the Rust core opens itself); for an
+    store, or an icechunk repository the Rust core opens itself) and
+    ``gs://`` URLs; for an
     icechunk session (bytes) the user already encoded credentials into the
     session before serialising, so it is dropped rather than pretending to
     honour it."""

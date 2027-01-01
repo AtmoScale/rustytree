@@ -63,9 +63,9 @@ This applies from every entry point, on local, `s3://` and icechunk stores.
 
 **Error:** The same `ValueError`, naming the array's path; other opens succeed.
 
-### `s3://` prefix that an object key cannot hold
+### `s3://` or `gs://` prefix that an object key cannot hold
 
-**Condition:** `s3://` URL whose prefix an object key path cannot hold (`a//b`, a `.` or `..` segment, an ASCII control character).
+**Condition:** `s3://` or `gs://` URL whose prefix an object key path cannot hold (`a//b`, a `.` or `..` segment, an ASCII control character).
 
 **Error:** `ValueError`.
 
@@ -77,9 +77,21 @@ This applies from every entry point, on local, `s3://` and icechunk stores.
 
 ### Unknown `storage_options` key
 
-**Condition:** `s3://` URL with malformed `storage_options` (unknown key).
+**Condition:** `s3://` or `gs://` URL with malformed `storage_options` (unknown key), or an `https://` URL with any.
 
 **Error:** `ValueError`. It names the key and never quotes a value.
+
+### `https://` store without consolidated metadata
+
+**Condition:** An `https://` or `http://` URL of a store whose root has no consolidated metadata, or `consolidated=False` with such a URL.
+
+**Error:** `RuntimeError` that names `zarr.consolidate_metadata`. A web server cannot list files. See [Web servers](../getting-started.md#web-servers).
+
+### `gs://` store without credentials
+
+**Condition:** A `gs://` URL without `anon`, where no Google credentials are found.
+
+**Error:** `RuntimeError` that says to pass `anon` for a public bucket, after a few seconds.
 
 ### More than one of `branch`, `tag` and `snapshot_id`
 
@@ -307,7 +319,7 @@ So an endpoint written as `https://user:pass@host` and a presigned or SAS URL ar
 
 **Condition:** A request that `object_store` sends and the server answers with an error. Those requests are:
 
-- every request of a plain `s3://` store;
+- every request of a plain `s3://`, `gs://` or `https://` store;
 - those of an icechunk session on storage that icechunk reads with `object_store` (GCS, Azure, HTTP; not S3, which icechunk reads with the AWS SDK).
 
 `object_store` puts the whole answer at the end of its error, and a server can repeat the request there:
@@ -352,6 +364,8 @@ The two rules around this one still apply to the six fields: the known keys and 
 - a customer encryption key that it sends (`AWS_SSE_CUSTOMER_KEY_BASE64`).
 
 **Message:** Each of these values is replaced by `<redacted>` wherever it stands in an error of that store, on the open and on every read after it, the longest first. This applies in the fields of the answer that are shown (a `Message` such as `refused: Credential=<redacted>/20261227/...`) and in the rest of the message.
+
+A plain `gs://` store has the same rule for `bearer_token` and `service_account_key`, and an `https://` store for the query string of its URL and each value in it of 6 characters or more.
 
 The values are compared as they were given. A key the server repeats in another encoding (hex, percent-encoded) in its `Message` is not found.
 

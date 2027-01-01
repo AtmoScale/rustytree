@@ -604,9 +604,9 @@ fn s3_repository_options(options: &HashMap<String, String>) -> Result<(S3Options
         match key.as_str() {
             "region" => config = config.with_region(value),
             "endpoint" => config = config.with_endpoint_url(value).with_force_path_style(true),
-            "allow_http" => config = config.with_allow_http(s3_bool_option(key, value)?),
+            "allow_http" => config = config.with_allow_http(bool_option(key, value)?),
             // `anon` is the fsspec spelling of `skip_signature`.
-            "skip_signature" | "anon" => anonymous = s3_bool_option(key, value)?,
+            "skip_signature" | "anon" => anonymous = bool_option(key, value)?,
             "access_key_id" => access_key_id = Some(value.clone()),
             "secret_access_key" => secret_access_key = Some(value.clone()),
             "session_token" => session_token = Some(value.clone()),
@@ -669,12 +669,12 @@ fn hint_at_region(err: RustytreeError, region_unset: bool) -> RustytreeError {
 
 /// A boolean `storage_options` value, as Python's `str()` writes one or as
 /// fsspec users spell it. The message names the key, never the value.
-pub(crate) fn s3_bool_option(key: &str, value: &str) -> Result<bool> {
+pub(crate) fn bool_option(key: &str, value: &str) -> Result<bool> {
     match value {
         "true" | "True" | "1" | "yes" => Ok(true),
         "false" | "False" | "0" | "no" => Ok(false),
         _ => Err(RustytreeError::InvalidInput(format!(
-            "s3 storage option `{key}` expects a boolean"
+            "storage option `{key}` expects a boolean"
         ))),
     }
 }
@@ -705,7 +705,7 @@ pub(crate) async fn open_s3_icechunk(
     version: &VersionInfo,
     options: &HashMap<String, String>,
 ) -> Result<(IcechunkBundle, Option<Vec<u8>>)> {
-    let location = crate::store::s3_url(bucket, prefix);
+    let location = crate::url::bucket_url("s3", bucket, prefix);
     let (config, credentials) = s3_repository_options(options)?;
     let region_unset = config.region.is_none() && config.endpoint_url.is_none();
     // What no error text may repeat, should a server echo it.

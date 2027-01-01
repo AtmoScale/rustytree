@@ -65,8 +65,8 @@ lazy = xr.open_datatree(session.store, engine="rustytree", lazy_indexes=True)
 The last one has some limits: see
 [Lazy indexes](https://rustytree.readthedocs.io/en/latest/usage/lazy.html#lazy-indexes-lazy-indexes-true).
 
-A plain Zarr v3 store needs no session: pass its local path or `s3://` URL in
-place of `session.store`. See
+A plain Zarr v3 store needs no session: pass its local path, or its `s3://`,
+`gs://` or `https://` URL, in place of `session.store`. See
 [Inputs](https://rustytree.readthedocs.io/en/latest/getting-started.html#inputs)
 for the `storage_options` keys. An icechunk repository on S3 needs none
 either when you name the version to read:
@@ -83,8 +83,9 @@ has the measurements.
 Use `engine="zarr"` for:
 
 - Zarr v2 stores.
-- Plain Zarr stores on `gs://`, `az://` or `https://`. Icechunk repositories
-  on other clouds do work with rustytree, through `session.store`.
+- Plain Zarr stores on `az://`, and stores on `https://` without consolidated
+  metadata. Icechunk repositories on any cloud do work with rustytree, through
+  `session.store`.
 - Icechunk versions other than 2.5 and 2.6.
 - [Data types](https://rustytree.readthedocs.io/en/latest/getting-started.html#data-types)
   other than bool, integers, `float32`, `float64` and strings. CF times stored
@@ -104,7 +105,8 @@ rustytree does not write. To write, use xarray's `to_zarr` or Icechunk.
   is used when the store has it, but `consolidated=True` raises an error: omit
   it.
 - [`storage_options`](https://rustytree.readthedocs.io/en/latest/getting-started.html#inputs)
-  takes its own short list of keys. Of the s3fs names, only `anon` works.
+  takes its own short list of keys. Of the s3fs and gcsfs names, only `anon` and
+  `token="anon"` work.
 
 ## Compatibility
 

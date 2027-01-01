@@ -204,8 +204,8 @@ with `engine="zarr"`, the array `__values__` (xarray's name for a variable
 named None) reads as the variable None.
 
 A plain (non-icechunk) Zarr store opens only from a local path (bare or
-`file://`) or an `s3://` URL. Other schemes, such as `gs://`, `az://` and
-`https://`, raise `ValueError: unsupported URL scheme`. An icechunk
+`file://`) or an `s3://`, `gs://`, `https://` or `http://` URL. Other schemes,
+such as `az://`, raise `ValueError: unsupported URL scheme`. An icechunk
 repository on S3 opens from its URL too, when you name the version to read
 ([Icechunk repository on S3, by URL](#icechunk-repository-on-s3-by-url)); on
 another cloud it opens through [`session.store`](#sessionstore).
@@ -250,6 +250,31 @@ tree = xr.open_datatree("s3://bucket/store.zarr", engine="rustytree",
 ```
 :::
 
+:::{tab-item} `gs://` URL
+:name: gs-url
+
+```python
+import xarray as xr
+
+tree = xr.open_datatree("gs://bucket/store.zarr", engine="rustytree",
+                        storage_options={"anon": True})
+```
+
+See [Google Cloud Storage](#google-cloud-storage).
+:::
+
+:::{tab-item} `https://` URL
+:name: https-url
+
+```python
+import xarray as xr
+
+tree = xr.open_datatree("https://host/path/store.zarr", engine="rustytree")
+```
+
+The store needs consolidated metadata: see [Web servers](#web-servers).
+:::
+
 :::{tab-item} `file://` URL
 :name: file-url
 
@@ -284,6 +309,51 @@ can also come from the environment (`AWS_ACCESS_KEY_ID`,
 them. `AWS_PROFILE` and the `~/.aws` files are not read. This paragraph is
 about a plain store; an icechunk repository opened by its URL reads the
 environment differently (next section).
+
+### Google Cloud Storage
+
+A `gs://` URL (`gcs://` is the same) opens a plain Zarr store. Its prefix is
+literal, as on S3. For a public bucket pass `anon: True`. `storage_options`
+takes these keys and no others:
+
+| Key | Value |
+|---|---|
+| `skip_signature` (alias `anon`) | boolean; anonymous requests, no credentials looked for. gcsfs's `token="anon"` works too |
+| `service_account` | path of a service account key file |
+| `service_account_key` | the JSON text of such a key |
+| `application_credentials` | path of an application default credentials file |
+| `bearer_token` | an OAuth access token; it is not refreshed |
+| `endpoint` | URL of another server with the same API, such as an emulator |
+| `allow_http` | boolean; allow a plain `http://` endpoint |
+
+Give at most one of the four credentials. With none, and without `anon`, they
+come from the environment (`GOOGLE_APPLICATION_CREDENTIALS`,
+`GOOGLE_SERVICE_ACCOUNT`, `GOOGLE_SERVICE_ACCOUNT_KEY`, `GOOGLE_BEARER_TOKEN`),
+then from the file `gcloud auth application-default login` writes, then from
+the metadata server of a Google Cloud machine. Workload identity federation
+files (`external_account`) are not read.
+
+`branch=`, `tag=` and `snapshot_id=` raise `ValueError`: an icechunk repository
+on Google Cloud opens through [`session.store`](#sessionstore).
+
+### Web servers
+
+An `https://` or `http://` URL opens a plain Zarr store that a web
+server serves as files, such as a public bucket by its web address.
+
+- **The store needs consolidated metadata.** A web server cannot list files,
+  so the nodes are known only from the root's `zarr.json`. Without it, or with
+  `consolidated=False`, the open raises `RuntimeError`. xarray's `to_zarr`
+  writes it by default; `zarr.consolidate_metadata` adds it to a store.
+- **Reading part of a shard needs range requests** (`Range`), which most
+  servers support. Python's `http.server` does not.
+- The server must send `Content-Length`. An answer without it, as some proxies
+  and servers that build their answers send (`Transfer-Encoding: chunked`),
+  raises `RuntimeError`.
+- A query string is sent with every request, so a signature for the whole
+  store, such as an Azure SAS, works. A URL signed for one object does not.
+- `storage_options`, a user name or password in the URL, and a fragment (`#`)
+  raise `ValueError`.
 
 ### Icechunk repository on S3, by URL
 

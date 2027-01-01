@@ -452,6 +452,8 @@ class S3Stub(ThreadingHTTPServer):
         #: The access key id that signed each object request, with its key
         #: (`None` for an unsigned request).
         self.signers: list[tuple[str, str | None]] = []
+        #: The `Authorization` header of each object request.
+        self.authorizations: list[str | None] = []
         #: The keys of the conditional requests (`If-None-Match`) answered
         #: with a 304 and no body.
         self.not_modified: list[str] = []
@@ -518,6 +520,7 @@ class _S3Handler(BaseHTTPRequestHandler):
         requested = self.headers.get("Range")
         self.server.reads.append(S3Read(self.command, key, requested))
         self.server.ports.append(self.client_address[1])
+        self.server.authorizations.append(self.headers.get("Authorization"))
         if self.client_address[1] in self.server.silent_ports:
             self.server.stopping.wait()
             self.close_connection = True

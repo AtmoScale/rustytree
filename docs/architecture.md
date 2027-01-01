@@ -69,6 +69,8 @@ find out what it holds.
 | `s3://` URL with `branch=`, `tag=` or `snapshot_id=` | `icechunk::storage::new_s3_storage` → `open_session` (below) → `AsyncIcechunkStore`: one client, one read of the `repo` object, and one asset manager shared by the walk and the manifest preload, so one snapshot download. Handles carry `Session::as_bytes` of that session, except with static keys (`Pickling::StaticKeys`): those handles carry no `ReopenSpec` and refuse to pickle |
 | Local path to a plain Zarr v3 store | `RangedReads` over `LocalFileSystem` wrapped in `LiteralNames` (`zarrs_object_store::AsyncObjectStore` for every read but one of a whole value or of a single byte range) |
 | `s3://` URL to a plain Zarr v3 store | `RangedReads` over `AmazonS3` wrapped in `LiteralKeys` and, under a prefix, `object_store::prefix::PrefixStore` (as above); when the store has keys, inside `redacted_store::Redacting`, which takes them out of its errors |
+| `gs://` URL to a plain Zarr v3 store | the same, over `GoogleCloudStorage` (`src/cloud_store.rs`) |
+| `https://` or `http://` URL to a plain Zarr v3 store | `RangedReads` over `HttpStore` wrapped in `LiteralKeys`, which refuses every listing; inside `Redacting` when the URL has a query string |
 
 `open_session` (`src/icechunk_store.rs`) returns the session that icechunk's
 own `Repository::open` and `readonly_session` return, and starts the same
@@ -124,7 +126,7 @@ minutes on a connection that died without a word. Two limits:
 - At most 8 are kept, least recently used dropped first. The switches of the
   session cache (below) apply, and like it they are not fork-safe.
 
-The four icechunk rows read one snapshot and the two plain rows a store
+The four icechunk rows read one snapshot and the four plain rows a store
 another process can rewrite: that is the store's `StoreContents`
 (`src/store.rs`), decided where it is built (`WalkSource::contents`) and
 carried to every array handle, and it decides how long a handle keeps the
@@ -136,7 +138,8 @@ Detection cues:
 - **Python object**: `isinstance(obj, icechunk.{Session,IcechunkStore})` → bytes-roundtrip path.
 - **Local string**: `<root>/repo` file + `<root>/snapshots/` directory → icechunk; otherwise vanilla Zarr v3.
 - **`s3://` string**: an icechunk repository when `branch=`, `tag=` or `snapshot_id=` is given, vanilla Zarr v3 otherwise. Decided by the keywords alone, with no request.
-- **GCS / Azure / HTTP**: not yet supported.
+- **`gs://` and `https://` string**: vanilla Zarr v3; `branch=`, `tag=` and `snapshot_id=` are refused.
+- **Azure**: not yet supported.
 
 Vanilla stores are Zarr v3 only, and Zarr v2 metadata the walk reaches is
 refused: when the walk opens a group or lists an array whose metadata zarrs
@@ -262,7 +265,7 @@ holds the two pieces the walk uses instead:
   node below it is built from there (`Origin::Consolidated`,
   `consolidated_subtree`) and nothing else is read or listed; a `group=`
   the root's map does not hold is `RustytreeError::NotInConsolidated` (a
-  `KeyError` that `store::name_s3_not_found` does not rewrite), and one it
+  `KeyError` that `store::name_not_found` does not rewrite), and one it
   names as an array is opened, failing as before. The read of the root
   for a `group=` keeps only the part of the map the open's walks need
   (`node_location::Cover`: the children of each group from the root down
@@ -342,6 +345,21 @@ cannot represent (`a//b`, `.`, `..`, a control character) raises
 `ValueError`. When the requested group is missing, the `KeyError` names the
 object, `s3://bucket/prefix/<group>/zarr.json`.
 
+`gs://` stores (`cloud_store::build_gcs`) are built the same way over
+`GoogleCloudStorage`. With no credentials in `storage_options` or in the
+environment, `object_store` asks the metadata server of a Google Cloud
+machine for a token. Elsewhere that fails only after the client's 10 retries,
+each up to a second, at two addresses. So the token comes from a second client
+limited to 3 retries, and the error says to pass `anon`.
+
+`https://` stores (`cloud_store::build_http`) are read with plain `GET`s. A
+web server has no listing, so `LiteralKeys` refuses one without sending a
+request, and the walk works only where it lists nothing: a start group with
+consolidated metadata, or one below a root that has it. `object_store`'s own
+listing is a WebDAV `PROPFIND`, which static servers refuse, some with a 501
+that the client retries for minutes. The query string of the URL goes out with
+every request (`HttpStore` keeps it when it adds the key to the path).
+
 The cross-extension Session unwrap goes through `PySession.as_bytes()`
 (msgpack-serde) and, on a session-cache miss or with the cache bypassed,
 `icechunk::session::Session::from_bytes()`. Both
@@ -365,8 +383,9 @@ rustytree/
 │   ├── logging.rs            # Opt-in stderr logging of icechunk requests (RUSTYTREE_LOG)
 │   ├── store.rs              # filename_or_obj → AsyncReadableListableStorage
 │   ├── icechunk_store.rs     # icechunk dispatch: unwrap Python Session, open a repository
-│   ├── redacted_store.rs     # A plain s3:// store whose errors do not hold its keys
-│   ├── url.rs                # Parse `s3://` / path inputs
+│   ├── cloud_store.rs        # Plain stores on gs:// and https://
+│   ├── redacted_store.rs     # A plain remote store whose errors do not hold its keys
+│   ├── url.rs                # Parse URL / path inputs
 │   ├── walk.rs               # Async hierarchy walk + glob prune
 │   ├── node_location.rs      # Reading nodes whose names start with `__`
 │   ├── positions.rs          # The listed positions of a read, 2 bytes each
@@ -691,6 +710,7 @@ _rustytree.open_datatree(source, *, group, branch, tag, snapshot_id,
      • s3:// URL  → with branch / tag / snapshot_id: icechunk
                     (icechunk_store::open_session);
                     otherwise vanilla S3
+     • gs:// or https:// URL → vanilla
 2. walk::walk_recursive(source, root, max_concurrency, recursive,
                          consolidated, ancestors, glob, eager_coords,
                          drop_variables)

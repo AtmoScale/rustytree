@@ -2770,7 +2770,7 @@ impl ZarrsArrayHandle {
             return Err(PyValueError::new_err(
                 "rustytree: this array is not picklable — pickling (e.g. for \
                  dask.distributed) is currently supported only for stores opened via an \
-                 icechunk Session, not vanilla s3:// / local Zarr stores. Either open the \
+                 icechunk Session, not plain Zarr stores (local, s3://, gs:// or https://). Either open the \
                  store through an icechunk Session, or compute with the threaded scheduler \
                  (`dask.config.set(scheduler=\"threads\")`).",
             ));

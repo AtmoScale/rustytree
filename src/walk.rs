@@ -119,7 +119,7 @@ fn map_group_open_err(path: &str, ctx: &str, err: GroupCreateError) -> Rustytree
 
 /// The [`RustytreeError::NotFound`] message for a group with no metadata.
 /// The `s3://` open recognises its requested group's by this text, to add
-/// the store's URL and key (`store::name_s3_not_found`).
+/// the store's URL and key (`store::name_not_found`).
 pub(crate) fn group_not_found_message(path: &str) -> String {
     format!("group {path} not found in store")
 }
@@ -965,7 +965,7 @@ fn ancestors_of(path: &str) -> Vec<String> {
 /// The group whose walk failed with `err` in a [`walk_recursive`] of
 /// `root_path` (with its `ancestors`): the ancestor `err` says is not
 /// found, else `root_path`. The `s3://` open names the key of that group's
-/// `zarr.json` in its not-found error ([`crate::store::name_s3_not_found`]),
+/// `zarr.json` in its not-found error ([`crate::store::name_not_found`]),
 /// as when each ancestor's walk was a call of its own.
 pub(crate) fn failed_walk(err: &RustytreeError, root_path: &str, ancestors: bool) -> String {
     let missing = match err {

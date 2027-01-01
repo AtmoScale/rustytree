@@ -15,8 +15,8 @@
 //! Each source is a [`WalkSource`], whose [`StoreContents`] says whether it
 //! can change while it is read: icechunk cannot (outside its virtual chunks
 //! whose references pin nothing), a plain store can.
-//! Other remote schemes (`gs://`, `az://`, `http(s)://`) are not yet
-//! supported.
+//! Plain stores on `gs://` and `http(s)://` are built by
+//! [`crate::cloud_store`]; `az://` is not yet supported.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -46,9 +46,10 @@ use zarrs_storage::{
 
 use crate::error::{Result, RustytreeError};
 use crate::icechunk_store::{
-    IcechunkBundle, cached_bundle_from_session_bytes, looks_like_icechunk_repo,
-    open_local_icechunk, open_s3_icechunk, repository_not_found, s3_bool_option,
+    IcechunkBundle, bool_option, cached_bundle_from_session_bytes, looks_like_icechunk_repo,
+    open_local_icechunk, open_s3_icechunk, repository_not_found,
 };
+use crate::url::bucket_url;
 
 /// A serializable recipe for reopening a store on a fresh process — the state
 /// a [`crate::array::ZarrsArrayHandle`] carries so it can survive a pickle
@@ -653,7 +654,7 @@ pub(crate) fn build_vanilla_s3(
     prefix: &str,
     options: &HashMap<String, String>,
 ) -> Result<AsyncReadableListableStorage> {
-    let url = s3_url(bucket, prefix);
+    let url = bucket_url("s3", bucket, prefix);
     let prefix = store_prefix(&url, prefix)?;
 
     // The URL names the bucket only. `AmazonS3Builder` takes the bucket from
@@ -668,7 +669,7 @@ pub(crate) fn build_vanilla_s3(
     let store = builder.build().map_err(|err| {
         RustytreeError::Other(format!("failed to build S3 store for {url}: {err}"))
     })?;
-    let store = remote_store(Arc::new(store), prefix);
+    let store = remote_store(Arc::new(store), prefix, "S3", true);
     Ok(crate::redacted_store::redacting(store, secrets))
 }
 
@@ -690,19 +691,10 @@ fn s3_secrets(builder: &AmazonS3Builder) -> Vec<String> {
     .collect()
 }
 
-/// The `s3://` URL of a store, as the user would write it.
-pub(crate) fn s3_url(bucket: &str, prefix: &str) -> String {
-    if prefix.is_empty() {
-        format!("s3://{bucket}")
-    } else {
-        format!("s3://{bucket}/{prefix}")
-    }
-}
-
 /// The store's root key inside its bucket, kept literal (`Path::parse`, not
 /// `Path::from`, which would percent-encode it the way issue #135 describes
 /// for node names). `None` for a store at the bucket root.
-fn store_prefix(url: &str, prefix: &str) -> Result<Option<ObjPath>> {
+pub(crate) fn store_prefix(url: &str, prefix: &str) -> Result<Option<ObjPath>> {
     if prefix.is_empty() {
         return Ok(None);
     }
@@ -720,15 +712,20 @@ fn store_prefix(url: &str, prefix: &str) -> Result<Option<ObjPath>> {
 /// relative to the store's root. A store at the bucket root has no
 /// `PrefixStore`, so its requests are the ones `object_store` sends for the
 /// key itself.
-fn remote_store(
+///
+/// `name` is the service, for errors. With `lists` false every listing is
+/// refused ([`LiteralKeys`]).
+pub(crate) fn remote_store(
     inner: Arc<dyn ObjectStore>,
     prefix: Option<ObjPath>,
+    name: &'static str,
+    lists: bool,
 ) -> AsyncReadableListableStorage {
     let inner: Arc<dyn ObjectStore> = match prefix {
         Some(prefix) => Arc::new(PrefixStore::new(inner, prefix)),
         None => inner,
     };
-    Arc::new(RangedReads::new(LiteralKeys(inner)))
+    Arc::new(RangedReads::new(LiteralKeys { inner, name, lists }))
 }
 
 /// A Zarr store over an `object_store` store that reads one byte range of a
@@ -966,22 +963,51 @@ impl<T: ObjectStore> AsyncListableStorageTraits for RangedReads<T> {
 /// `%41`. A key `object_store` cannot represent (a segment holding an ASCII
 /// control character) is refused with an error naming the key, never
 /// reported as not found.
+///
+/// A web server has no listing, so a store on one refuses every listing
+/// here: with no request, and with an error that says what the store needs.
+/// `object_store` would send a `PROPFIND` (`WebDAV`), which a static file server
+/// answers with an error that is retried for minutes (501) or that says
+/// nothing to the user (405).
 #[derive(Debug)]
-struct LiteralKeys(Arc<dyn ObjectStore>);
+struct LiteralKeys {
+    inner: Arc<dyn ObjectStore>,
+    /// The service, as `object_store`'s own errors name it.
+    name: &'static str,
+    /// Whether the store can list its keys.
+    lists: bool,
+}
 
-impl std::fmt::Display for LiteralKeys {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "LiteralKeys({})", self.0)
+impl LiteralKeys {
+    /// Undo the percent-encoding `Path::from` applied to a Zarr key. The
+    /// error quotes the decoded key.
+    fn literal_key(&self, location: &ObjPath) -> object_store::Result<ObjPath> {
+        ObjPath::from_url_path(location.as_ref()).map_err(|source| object_store::Error::Generic {
+            store: self.name,
+            source: format!("an object store key cannot hold this Zarr key: {source}").into(),
+        })
+    }
+
+    /// The literal prefix of a listing, or why there is none.
+    fn listed_prefix(&self, prefix: Option<&ObjPath>) -> object_store::Result<Option<ObjPath>> {
+        if !self.lists {
+            return Err(object_store::Error::NotSupported {
+                source: "a web server cannot list the nodes of a Zarr store, so a store opens \
+                         from an http:// or https:// URL only through consolidated metadata, which \
+                         this group does not have or `consolidated=False` turned off. Write it with \
+                         `zarr.consolidate_metadata`, or open the store by its local path, s3:// or \
+                         gs:// URL"
+                    .into(),
+            });
+        }
+        prefix.map(|prefix| self.literal_key(prefix)).transpose()
     }
 }
 
-/// Undo the percent-encoding `Path::from` applied to a Zarr key, for a remote
-/// store. The error quotes the decoded key.
-fn literal_key(location: &ObjPath) -> object_store::Result<ObjPath> {
-    ObjPath::from_url_path(location.as_ref()).map_err(|source| object_store::Error::Generic {
-        store: "S3",
-        source: format!("an object store key cannot hold this Zarr key: {source}").into(),
-    })
+impl std::fmt::Display for LiteralKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LiteralKeys({})", self.inner)
+    }
 }
 
 #[async_trait::async_trait]
@@ -1008,7 +1034,9 @@ impl ObjectStore for LiteralKeys {
         location: &ObjPath,
         options: GetOptions,
     ) -> object_store::Result<GetResult> {
-        self.0.get_opts(&literal_key(location)?, options).await
+        self.inner
+            .get_opts(&self.literal_key(location)?, options)
+            .await
     }
 
     async fn get_ranges(
@@ -1016,7 +1044,9 @@ impl ObjectStore for LiteralKeys {
         location: &ObjPath,
         ranges: &[Range<u64>],
     ) -> object_store::Result<Vec<Bytes>> {
-        self.0.get_ranges(&literal_key(location)?, ranges).await
+        self.inner
+            .get_ranges(&self.literal_key(location)?, ranges)
+            .await
     }
 
     fn delete_stream(
@@ -1030,8 +1060,8 @@ impl ObjectStore for LiteralKeys {
         &self,
         prefix: Option<&ObjPath>,
     ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
-        match prefix.map(literal_key).transpose() {
-            Ok(prefix) => self.0.list(prefix.as_ref()),
+        match self.listed_prefix(prefix) {
+            Ok(prefix) => self.inner.list(prefix.as_ref()),
             Err(err) => stream::once(async { Err(err) }).boxed(),
         }
     }
@@ -1041,8 +1071,8 @@ impl ObjectStore for LiteralKeys {
         prefix: Option<&ObjPath>,
         offset: &ObjPath,
     ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
-        match (prefix.map(literal_key).transpose(), literal_key(offset)) {
-            (Ok(prefix), Ok(offset)) => self.0.list_with_offset(prefix.as_ref(), &offset),
+        match (self.listed_prefix(prefix), self.literal_key(offset)) {
+            (Ok(prefix), Ok(offset)) => self.inner.list_with_offset(prefix.as_ref(), &offset),
             (Err(err), _) | (_, Err(err)) => stream::once(async { Err(err) }).boxed(),
         }
     }
@@ -1051,8 +1081,8 @@ impl ObjectStore for LiteralKeys {
         &self,
         prefix: Option<&ObjPath>,
     ) -> object_store::Result<ListResult> {
-        let prefix = prefix.map(literal_key).transpose()?;
-        self.0.list_with_delimiter(prefix.as_ref()).await
+        let prefix = self.listed_prefix(prefix)?;
+        self.inner.list_with_delimiter(prefix.as_ref()).await
     }
 
     async fn copy_opts(
@@ -1066,45 +1096,42 @@ impl ObjectStore for LiteralKeys {
 }
 
 /// Name the store and the missing object in the walk's "not found" error of
-/// an `s3://` open. When the requested group itself is missing (the store is
-/// absent, or `group=` names no group), the message gives the full key of its
-/// metadata, `s3://bucket/prefix/group/zarr.json`. Only
-/// [`RustytreeError::NotFound`] is named: a group missing from the root's
-/// consolidated metadata ([`RustytreeError::NotInConsolidated`]) is no
-/// missing object, and is passed on as it is.
-pub(crate) fn name_s3_not_found(
+/// an open of the plain remote store at `url`. When the requested group
+/// itself is missing (the store is absent, or `group=` names no group), the
+/// message gives the full URL of its metadata, `url/group/zarr.json`, then
+/// `hint`. Only [`RustytreeError::NotFound`] is named: a group missing from
+/// the root's consolidated metadata ([`RustytreeError::NotInConsolidated`])
+/// is no missing object, and is passed on as it is.
+pub(crate) fn name_not_found(
     err: RustytreeError,
-    bucket: &str,
-    prefix: &str,
+    url: &str,
     group: &str,
+    hint: &str,
 ) -> RustytreeError {
     let RustytreeError::NotFound(message) = err else {
         return err;
     };
-    let url = s3_url(bucket, prefix);
     if message != crate::walk::group_not_found_message(group) {
         return RustytreeError::NotFound(format!("{message} {url}"));
     }
-    let key = [prefix, group.trim_matches('/'), "zarr.json"]
+    let object = [url, group.trim_matches('/'), "zarr.json"]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("/");
-    RustytreeError::NotFound(format!(
-        "{message} {url}: no object s3://{bucket}/{key}. {ICECHUNK_URL_HINT}"
-    ))
+    RustytreeError::NotFound(format!("{message} {url}: no object {object}{hint}"))
 }
 
 /// What the "not found" error of a plain `s3://` open adds when the group it
 /// starts at is missing: an `s3://` URL is read as a plain Zarr store unless
 /// a version of an icechunk repository is asked for (#289), and an icechunk
 /// repository has no `zarr.json` objects.
-const ICECHUNK_URL_HINT: &str = "If this is an icechunk repository, pass `branch=`, `tag=` or \
+pub(crate) const ICECHUNK_URL_HINT: &str = ". If this is an icechunk repository, pass `branch=`, `tag=` or \
      `snapshot_id=` to open it as one";
 
 /// Apply one fsspec/xarray-style S3 option to the builder.
 fn apply_s3_option(builder: AmazonS3Builder, key: &str, value: &str) -> Result<AmazonS3Builder> {
-    let bool_opt = || s3_bool_option(key, value);
+    let bool_opt = || bool_option(key, value);
     match key {
         "region" => Ok(builder.with_region(value)),
         "endpoint" => Ok(builder.with_endpoint(value)),
@@ -1178,7 +1205,8 @@ mod tests {
     #[test]
     fn missing_start_group_of_a_plain_s3_open_hints_at_icechunk() {
         let missing = RustytreeError::NotFound(crate::walk::group_not_found_message("/"));
-        let RustytreeError::NotFound(msg) = name_s3_not_found(missing, "bucket", "prefix", "/")
+        let RustytreeError::NotFound(msg) =
+            name_not_found(missing, "s3://bucket/prefix", "/", ICECHUNK_URL_HINT)
         else {
             panic!("expected NotFound");
         };
@@ -1716,7 +1744,7 @@ mod tests {
 
         for raw in ["", "store.zarr", "a/b/store.zarr", "dir é/%41/s[1]#x.zarr"] {
             let prefix = store_prefix("s3://test", raw).expect("prefix");
-            let store = remote_store(bucket_with_store(raw), prefix);
+            let store = remote_store(bucket_with_store(raw), prefix, "S3", true);
             crate::runtime::handle().block_on(async {
                 let root = store
                     .get(&StoreKey::new("zarr.json").expect("key"))
@@ -1779,7 +1807,7 @@ mod tests {
     fn remote_store_refuses_control_characters() {
         use zarrs_storage::{AsyncReadableStorageTraits, StoreKey};
 
-        let store = remote_store(bucket_with_store(""), None);
+        let store = remote_store(bucket_with_store(""), None, "S3", true);
         let key = StoreKey::new("a\tb/zarr.json").expect("key");
         let err = crate::runtime::handle()
             .block_on(store.get(&key))
@@ -1809,25 +1837,45 @@ mod tests {
             |path: &str| RustytreeError::NotFound(crate::walk::group_not_found_message(path));
         let message = |err: RustytreeError| err.to_string();
         assert_eq!(
-            message(name_s3_not_found(not_found("/"), "b", "a/s.zarr", "/")),
+            message(name_not_found(
+                not_found("/"),
+                "s3://b/a/s.zarr",
+                "/",
+                ICECHUNK_URL_HINT
+            )),
             format!(
                 "not found: group / not found in store s3://b/a/s.zarr: \
-                 no object s3://b/a/s.zarr/zarr.json. {ICECHUNK_URL_HINT}"
+                 no object s3://b/a/s.zarr/zarr.json{ICECHUNK_URL_HINT}"
             )
         );
         assert_eq!(
-            message(name_s3_not_found(not_found("/g/é"), "b", "", "/g/é")),
+            message(name_not_found(
+                not_found("/g/é"),
+                "s3://b",
+                "/g/é",
+                ICECHUNK_URL_HINT
+            )),
             format!(
                 "not found: group /g/é not found in store s3://b: \
-                 no object s3://b/g/é/zarr.json. {ICECHUNK_URL_HINT}"
+                 no object s3://b/g/é/zarr.json{ICECHUNK_URL_HINT}"
             )
         );
         // A descendant that went missing during the walk: the store, no key.
         assert_eq!(
-            message(name_s3_not_found(not_found("/g/h"), "b", "p", "/")),
+            message(name_not_found(
+                not_found("/g/h"),
+                "s3://b/p",
+                "/",
+                ICECHUNK_URL_HINT
+            )),
             "not found: group /g/h not found in store s3://b/p"
         );
-        let other = name_s3_not_found(RustytreeError::Other("boom".into()), "b", "p", "/");
+        let other = name_not_found(
+            RustytreeError::Other("boom".into()),
+            "s3://b/p",
+            "/",
+            ICECHUNK_URL_HINT,
+        );
         assert!(matches!(other, RustytreeError::Other(m) if m == "boom"));
     }
 

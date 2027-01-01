@@ -11,6 +11,21 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ## [Unreleased]
 
+### Added
+
+- Plain Zarr v3 stores open from `gs://` URLs (`gcs://` is the same) and from
+  `https://` and `http://` URLs ([#NNN]). They raised `ValueError: unsupported
+  URL scheme`. On Google Cloud Storage, pass `storage_options={"anon": True}` for
+  a public bucket; otherwise the credentials come from `storage_options`, the
+  environment or gcloud. A store on a web server needs consolidated metadata,
+  since a web server cannot list files: without it the open raises an error that
+  says so. See *Inputs* in `docs/getting-started.md`.
+
+### Changed
+
+- The error for a `storage_options` value that is not a boolean starts with
+  `storage option`, not `s3 storage option` ([#NNN]).
+
 ## [0.11.0] - 2026-12-30
 
 A minor release: an array whose codec only Python has no longer stops the open
