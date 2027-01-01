@@ -31,6 +31,14 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ### Changed
 
+- A read of part of an uncompressed shard holds less memory ([#346], #212,
+  #243). When a read touches one or two shards and takes at least half of one
+  whose inner chunks are uncompressed, that shard is now copied into the result
+  in small pieces, instead of decoded into a second copy first. A 64 MiB shard
+  plus one element of the next held 129 MiB: before, 137 with inner chunks of
+  1 MiB and up to 193 with 8 MiB. Reads of most of one shard are also faster
+  (release builds, 4-CPU cloud machine, local store; the measurements are in
+  `docs/architecture.md`). Values and requests are unchanged.
 - The error for a `storage_options` value that is not a boolean starts with
   `storage option`, not `s3 storage option` ([#344]).
 
@@ -3922,3 +3930,4 @@ below.
 [#342]: https://github.com/AtmoScale/rustytree/pull/342
 [#344]: https://github.com/AtmoScale/rustytree/pull/344
 [#345]: https://github.com/AtmoScale/rustytree/pull/345
+[#346]: https://github.com/AtmoScale/rustytree/pull/346
