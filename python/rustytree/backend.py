@@ -960,17 +960,24 @@ class _VarSetup(NamedTuple):
         # Mirror xarray's zarr backend: decode a base64 str/bytes `_FillValue`
         # (raw zarr wire form, as icechunk/virtual stores emit) to a numeric
         # sentinel so CF masking sees one fill value, not a str `_FillValue`
-        # beside a numeric `missing_value`. Numeric fills, and list/tuple wire
-        # forms `FillValueCoder` can't decode (e.g. complex), pass through.
+        # beside a numeric `missing_value`. A complex fill is a pair of such
+        # strings. Numeric fills, and a list of anything else, pass through.
         fv = attrs.get("_FillValue")
-        fill = FillValueCoder.decode(fv, handle.dtype) if isinstance(fv, (str, bytes)) else _NO_FILL
+        dtype = np.dtype(handle.dtype)
+        encoded = isinstance(fv, (str, bytes)) or (
+            dtype.kind == "c"
+            and isinstance(fv, list)
+            and len(fv) == 2
+            and all(isinstance(part, str) for part in fv)
+        )
+        fill = FillValueCoder.decode(fv, handle.dtype) if encoded else _NO_FILL
         # The codec keys `engine="zarr"` reports (`compressors`, `filters`,
         # `serializer`, `shards`, `fill_value`; for a sharded array also
         # `chunks`, the inner chunk shape, while `preferred_chunks` keeps
         # the shard shape), so `to_zarr` writes the same codecs. Left out
         # where zarr-python cannot describe them.
         return cls(
-            np.dtype(handle.dtype),
+            dtype,
             np.dtype(handle.read_dtype),
             fill,
             None

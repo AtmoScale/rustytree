@@ -33,6 +33,7 @@ mod icechunk_store;
 mod logging;
 mod node;
 mod node_location;
+mod numpy_types;
 mod pcodec;
 mod positions;
 // No direct callers: the `#[typetag::serde]` impls in this module register
@@ -55,7 +56,7 @@ mod walk;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::array::{ZarrsArrayHandle, strings_to_pyobject_array};
+use crate::array::{ZarrsArrayHandle, bytes_to_pyarray, strings_to_pyobject_array};
 use crate::error::{Result, RustytreeError};
 use crate::node::{EagerElements, NodeData, VarMeta};
 use crate::store::{Pickling, StoreContents};
@@ -452,7 +453,7 @@ fn var_to_pydict<'py>(
     );
     dict.set_item("handle", Py::new(py, handle)?)?;
     if let Some(eager) = &var.eager {
-        let arr = eager_to_pyarray(py, eager, &var.shape)?;
+        let arr = eager_to_pyarray(py, eager, var)?;
         dict.set_item("data", arr)?;
     }
     Ok(dict)
@@ -464,7 +465,7 @@ fn var_to_pydict<'py>(
 fn eager_to_pyarray<'py>(
     py: Python<'py>,
     eager: &EagerElements,
-    shape: &[u64],
+    var: &VarMeta,
 ) -> PyResult<Bound<'py, PyAny>> {
     // 1-D `PyArray1::from_slice` materialises the data; numpy's
     // `reshape` then gives us the natural N-D view that xarray expects
@@ -485,8 +486,9 @@ fn eager_to_pyarray<'py>(
         // the N-D shape; `backend.py` casts to the declared read dtype
         // (`StringDType`) the same way it already does for lazy string reads.
         EagerElements::Str(v) => strings_to_pyobject_array(py, v)?,
+        EagerElements::Raw(v) => bytes_to_pyarray(py, v.clone(), var.array.data_type())?,
     };
-    let shape_tuple = PyTuple::new(py, shape)?;
+    let shape_tuple = PyTuple::new(py, &var.shape)?;
     flat.call_method1("reshape", (shape_tuple,))
 }
 
@@ -564,6 +566,7 @@ fn rustytree(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // when neither is set and never fails the import.
     logging::init_from_env();
     fixed_scale_offset::register();
+    numpy_types::register();
     pcodec::register();
     scale_offset::register();
     transpose::register();

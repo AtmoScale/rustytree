@@ -536,18 +536,20 @@ tree = xr.open_datatree(data, engine="rustytree")
 
 ## Data types
 
-rustytree reads arrays of these Zarr v3 data types: `bool`, `int8` to
-`int64`, `uint8` to `uint64`, `float32`, `float64`, and strings, of variable
-length (`string`) or fixed length (numpy `<U`). CF times stored as numbers
-with a `units` attribute, as xarray writes them, are arrays of these types.
+rustytree reads every Zarr v3 data type that zarr-python has, with the values
+and the numpy dtype of `engine="zarr"`:
 
-Use `engine="zarr"` for a store with other types. On these:
+- `bool`, `int8` to `int64`, `uint8` to `uint64`, `float16` to `float64`,
+  `complex64` and `complex128`;
+- strings, of variable length (`string`) or fixed length (numpy `<U`);
+- bytes, of variable length (`variable_length_bytes`), of fixed length (numpy
+  `S`) or raw (numpy `V`);
+- numpy `datetime64` and `timedelta64` stored as such. CF times stored as
+  numbers with a `units` attribute, as xarray writes them, are arrays of
+  numbers;
+- structured types (`struct`, and `structured` as zarr-python wrote it before)
+  of fields of fixed size.
 
-| Data type | What happens |
-|---|---|
-| `float16`, `complex64`, `complex128` | the open succeeds; reading the values raises `NotImplementedError` |
-| numpy `datetime64` and `timedelta64` stored as such, not as CF numbers | the open raises `TypeError` |
-| fixed-length bytes (numpy `S`), raw bytes (numpy `V`), structured types | the open raises `RuntimeError` |
-
-Where the open raises, one such array in any opened group is enough, and
-naming it in `drop_variables` does not help.
+A data type that numpy does not have, such as `bfloat16`, makes the open raise,
+as it does with `engine="zarr"`. One such array in any opened group is enough,
+and naming it in `drop_variables` does not help.

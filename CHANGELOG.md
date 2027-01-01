@@ -20,11 +20,24 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   environment or gcloud. A store on a web server needs consolidated metadata,
   since a web server cannot list files: without it the open raises an error that
   says so. See *Inputs* in `docs/getting-started.md`.
+- rustytree reads every data type that zarr-python has ([#345]). New are
+  `float16`, `complex64`, `complex128`, numpy `datetime64` and `timedelta64`
+  stored as such, fixed-length bytes (numpy `S`), raw bytes (numpy `V`),
+  variable-length bytes and structured types, with the values and dtypes of
+  `engine="zarr"`. One array of fixed-length or raw bytes, of a structured type
+  or of `datetime64` or `timedelta64` failed the open of the whole tree, and a
+  read of the others raised `NotImplementedError`. The `scale_offset` filter
+  decodes `float16` too.
 
 ### Changed
 
 - The error for a `storage_options` value that is not a boolean starts with
   `storage option`, not `s3 storage option` ([#344]).
+
+### Fixed
+
+- A complex `_FillValue` attribute, as xarray writes it, is decoded, as
+  `engine="zarr"` does ([#345]). It was left as a list of two strings.
 
 ## [0.11.0] - 2026-12-30
 
@@ -3908,3 +3921,4 @@ below.
 [#341]: https://github.com/AtmoScale/rustytree/pull/341
 [#342]: https://github.com/AtmoScale/rustytree/pull/342
 [#344]: https://github.com/AtmoScale/rustytree/pull/344
+[#345]: https://github.com/AtmoScale/rustytree/pull/345
