@@ -109,6 +109,7 @@ rustytree/
 │   ├── python_codecs.rs      # codecs zarrs lacks, decoded with zarr-python
 │   ├── scale_offset.rs       # scale_offset filter of Zarr v3, which zarrs lacks
 │   ├── transpose.rs          # transpose codec of fixed-size dtypes, decoded in tiles
+│   ├── zlib.rs               # numcodecs.zlib, with the settings numcodecs writes
 │   └── test_support.rs       # Helpers shared by the unit tests
 ├── python/rustytree/         # Python package
 │   ├── __init__.py

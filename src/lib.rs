@@ -52,6 +52,7 @@ mod test_support;
 mod transpose;
 mod url;
 mod walk;
+mod zlib;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -583,6 +584,7 @@ fn rustytree(m: &Bound<'_, PyModule>) -> PyResult<()> {
     pcodec::register();
     scale_offset::register();
     transpose::register();
+    zlib::register();
     m.add("ICECHUNK_VERSION", ICECHUNK_VERSION)?;
     m.add_function(wrap_pyfunction!(open_datatree, m)?)?;
     m.add_function(wrap_pyfunction!(clear_session_cache, m)?)?;

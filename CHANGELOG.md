@@ -11,6 +11,12 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ## [Unreleased]
 
+## [0.12.0] - 2027-01-01
+
+A minor release: rustytree reads every data type that zarr-python has, opens
+plain Zarr stores on Google Cloud Storage and on web servers, and has wheels for
+Windows. No change is known to affect existing code.
+
 ### Added
 
 - Plain Zarr v3 stores open from `gs://` URLs (`gcs://` is the same) and from
@@ -28,7 +34,6 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
   or of `datetime64` or `timedelta64` failed the open of the whole tree, and a
   read of the others raised `NotImplementedError`. The `scale_offset` filter
   decodes `float16` too.
-
 - Wheels for Windows on Intel and AMD processors ([#349]), for Python 3.12 to
   3.14: `pip install rustytree-xarray` no longer needs Rust there. The test suite
   now runs on Windows, and on a Mac with an Apple chip, after each merge, and
@@ -66,6 +71,10 @@ release, that section is renamed to `[x.y.z] - YYYY-MM-DD` and a fresh
 
 ### Fixed
 
+- An array compressed with `numcodecs.zlib` and stored without `level`, as
+  numcodecs writes it by default, or with `level=-1`, opens and reads
+  ([#351], #350). It failed the open of the whole tree with `configuration is
+  unsupported`.
 - A complex `_FillValue` attribute, as xarray writes it, is decoded, as
   `engine="zarr"` does ([#345]). It was left as a list of two strings.
 
@@ -167,11 +176,6 @@ each is described in full in its entry below:
     (`create_default_indexes=True`, the default) no longer rebuilds the tree when
     every coordinate has its index already. `create_default_indexes=False` is no
     longer needed for a fast open, and the docs no longer recommend it.
-
-  On the full KLOT V2 store (254 groups, 5060 variables), opened from its
-  `s3://` URL with `lazy_indexes=True` and nothing else for speed, the Python
-  part went from 0.67 s to 0.30 s and the whole open from 1.24 s to 0.91 s
-  (medians of 9 new processes, release build, a 4-CPU cloud machine).
 - rustytree links Icechunk 2.6 ([#330], #258): `icechunk` goes from 2.5.0 to
   2.6.0 and `zarrs_icechunk` from 0.8 to 0.9. A session with requester-pays
   credentials for its virtual chunks now opens
@@ -3740,7 +3744,8 @@ below.
   intentionally not normalized — relative-vs-absolute glob
   semantics differ in `PurePosixPath.match`.
 
-[Unreleased]: https://github.com/AtmoScale/rustytree/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/AtmoScale/rustytree/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/AtmoScale/rustytree/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/AtmoScale/rustytree/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/AtmoScale/rustytree/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/AtmoScale/rustytree/compare/v0.8.0...v0.9.0
@@ -3956,3 +3961,4 @@ below.
 [#347]: https://github.com/AtmoScale/rustytree/pull/347
 [#348]: https://github.com/AtmoScale/rustytree/pull/348
 [#349]: https://github.com/AtmoScale/rustytree/pull/349
+[#351]: https://github.com/AtmoScale/rustytree/pull/351
