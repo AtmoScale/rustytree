@@ -63,7 +63,7 @@ should not.
      --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')
    gh run watch "$RUN" --exit-status
    gh run download "$RUN" --dir dist-check    # one directory per artefact
-   ls dist-check/*/                           # 9 wheels + 1 sdist, all X.Y.Z
+   ls dist-check/*/                           # 12 wheels + 1 sdist, all X.Y.Z
    for w in dist-check/*/*.whl; do unzip -p "$w" '*.dist-info/METADATA' | grep ^Version; done
    for s in dist-check/sdist/*.tar.gz; do tar -xzOf "$s" "$(basename "$s" .tar.gz)/PKG-INFO" | grep ^Version; done
    ```

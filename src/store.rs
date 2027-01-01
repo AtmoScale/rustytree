@@ -490,10 +490,10 @@ fn unaddressable(source: &object_store::path::Error) -> object_store::Error {
 
 /// Whether no file of a Windows store can have this key: it holds a character
 /// that Windows forbids in file names, or a backslash, which would separate
-/// two names there. The colon is not one of them, since `LocalFileSystem`
-/// writes it as `%3A` on Windows.
+/// two names there. `LocalFileSystem` would look for a colon as `%3A`, a name
+/// zarr-python does not write.
 fn never_on_windows(key: &str) -> bool {
-    key.contains(|c: char| c < ' ' || matches!(c, '<' | '>' | '"' | '|' | '?' | '*' | '\\'))
+    key.contains(|c: char| c < ' ' || matches!(c, '<' | '>' | '"' | '|' | '?' | '*' | ':' | '\\'))
 }
 
 /// The error for the read of a key of [`never_on_windows`]: "not found" for a
@@ -1731,18 +1731,13 @@ mod tests {
             "a>b",
             "a\"b",
             "a|b",
+            "time:mean/c/0",
             "a\\b",
             "a\tb",
         ] {
             assert!(never_on_windows(key), "{key:?}");
         }
-        for key in [
-            "zarr.json",
-            "é/日本/c/0",
-            "a b+c/%41",
-            "x#1/k{l}[m]^~`",
-            "a:b",
-        ] {
+        for key in ["zarr.json", "é/日本/c/0", "a b+c/%41", "x#1/k{l}[m]^~`"] {
             assert!(!never_on_windows(key), "{key:?}");
         }
         for (key, missing) in [
