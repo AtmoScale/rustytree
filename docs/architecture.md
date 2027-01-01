@@ -379,6 +379,7 @@ rustytree/
 │   ├── dtype_dispatch.rs     # for_each_supported_dtype! macro
 │   ├── error.rs              # RustytreeError (thiserror) + impl From → PyErr
 │   ├── fixed_scale_offset.rs # numcodecs.fixedscaleoffset, as numcodecs decodes it
+│   ├── numpy_types.rs        # data types zarrs lacks; dtypes read as bytes
 │   ├── pcodec.rs             # numcodecs.pcodec, with the settings numcodecs writes
 │   ├── python_codecs.rs      # codecs zarrs lacks, decoded with zarr-python
 │   ├── scale_offset.rs       # scale_offset filter of Zarr v3, which zarrs lacks
@@ -1532,6 +1533,19 @@ store does.
   chunks along a stepped axis are longer than the step, every chunk of the
   covering range holds a selected position and the same chunks are fetched
   as for the covering range.
+
+  *Dtypes read as bytes*. `for_each_supported_dtype!` covers the dtypes with a
+  Rust number type that `NumPy` has too. `src/numpy_types.rs` covers the other
+  ones of fixed size: `float16`, complex, `datetime64`, `timedelta64`, `S`, `V`
+  and structured. zarrs does not know the last three
+  (`null_terminated_bytes`, `raw_bytes`, `struct`), so a data type for them is
+  registered at import; it swaps the bytes of each multi-byte field of a
+  big-endian chunk. An element is read as its bytes, `Raw<N>` for 1, 2, 4, 8 and
+  16 of them and a shared slice for any other size, and `NumPy` views the bytes
+  of the result as the dtype. A part of a chunk of another size thus takes more
+  memory while it is read: 16 bytes and a small allocation per element.
+  Variable-length bytes are read as the strings are, into an `object` array of
+  `bytes`.
 
   *`numcodecs.fixedscaleoffset`* (#281, #284, #285, #301, #302). An array with
   this filter is decoded by `src/fixed_scale_offset.rs`, a codec that rustytree

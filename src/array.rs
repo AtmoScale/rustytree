@@ -19,7 +19,7 @@ use std::sync::{Arc, OnceLock};
 
 use futures::stream::FuturesUnordered;
 use futures::{StreamExt, TryStreamExt};
-use numpy::{PyArray1, PyReadonlyArray1};
+use numpy::{PyArray1, PyArrayDescr, PyReadonlyArray1};
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyIndexError, PyNotImplementedError, PyValueError};
 use pyo3::prelude::*;
@@ -42,6 +42,7 @@ use crate::chunk_tasks::{
     Decoder, OutputBytes, Parts, READ_CONCURRENCY, outlived_read, run_chunk_tasks,
 };
 use crate::dtype_dispatch::for_each_supported_dtype;
+use crate::numpy_types::{RawElement, descr, for_raw_element, numpy_dtype, raw_element_size};
 use crate::positions::Run;
 use crate::python_codecs::stored_codecs;
 use crate::shards::{
@@ -142,6 +143,53 @@ impl ZarrsArrayHandle {
             StoreContents::Snapshot(_) => Arc::clone(shards),
             StoreContents::Mutable => Arc::new(shards.for_read()),
         })
+    }
+
+    /// Read an array whose dtype [`raw_element_size`] knows, or variable-length
+    /// `bytes` (as an `object` array of `bytes`); `Ok(None)` for any other
+    /// dtype. Split out of `read_subset` as [`Self::read_string_subset`] is.
+    fn read_bytes_subset<'py>(
+        &self,
+        py: Python<'py>,
+        axes: &[AxisSelection],
+        points: Option<&Points>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let array = self.array.clone();
+        let dtype = array.data_type();
+        let shards = self.shards_for_read();
+        let shards = shards.as_ref();
+        // As in `read_subset`, a Ctrl-C that a decode in Python took is raised
+        // again in the place of the failed read.
+        let interrupted = |err: PyErr| py.check_signals().err().unwrap_or(err);
+        if let Some(size) = raw_element_size(dtype) {
+            let bytes = py
+                .detach(|| {
+                    for_raw_element!(size, E => self
+                        .runtime
+                        .block_on(read_output::<E>(&array, shards, axes, points))
+                        .map(ReadOutput::into_bytes))
+                    .map_err(|err| read_failed(&err))
+                })
+                .map_err(interrupted)?;
+            return bytes_to_pyarray(py, bytes, dtype).map(Some);
+        }
+        if !dtype.is::<data_type::BytesDataType>() {
+            return Ok(None);
+        }
+        let items = py
+            .detach(|| {
+                self.runtime
+                    .block_on(read_elements::<Vec<u8>>(&array, shards, axes, points))
+                    .map_err(|err| read_failed(&err))
+            })
+            .map_err(interrupted)?;
+        let items: Vec<Py<PyAny>> = items
+            .iter()
+            .map(|item| PyBytes::new(py, item).into_any().unbind())
+            .collect();
+        PyArray1::from_slice(py, &items)
+            .into_bound_py_any(py)
+            .map(Some)
     }
 
     /// Read a string-like dtype (`string` / `fixed_length_utf32`) as a 1-D numpy
@@ -392,6 +440,19 @@ where
         .into_elements(array.data_type())
 }
 
+/// [`read_selection`] of an array whose elements, of `size` bytes, are read as
+/// [`RawElement`]s ([`raw_element_size`]): their bytes.
+pub(crate) async fn read_selection_bytes(
+    array: &Arc<Array<dyn AsyncReadableListableStorageTraits>>,
+    size: usize,
+    ranges: &[(u64, u64)],
+) -> Result<Vec<u8>, ArrayError> {
+    let shards = Shards::new(array).map(Arc::new);
+    for_raw_element!(size, E => read_selection_output::<E>(array, shards.as_ref(), ranges)
+        .await
+        .map(ReadOutput::into_bytes))
+}
+
 /// [`read_selection`], returning the bytes as they were decoded when the read
 /// decoded whole chunks of a fixed-size dtype into a byte buffer
 /// ([`read_chunk_bytes`], [`read_whole_chunks`]), so that `read_subset` can
@@ -516,6 +577,16 @@ where
 pub(crate) enum ReadOutput<E> {
     Elements(Vec<E>),
     Bytes(Vec<u8>),
+}
+
+impl<E: RawElement> ReadOutput<E> {
+    /// The bytes of the elements, row-major and native-endian.
+    fn into_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Elements(elements) => E::concat(elements),
+            Self::Bytes(bytes) => bytes,
+        }
+    }
 }
 
 impl<E> ReadOutput<E>
@@ -2707,15 +2778,14 @@ impl ZarrsArrayHandle {
         PyTuple::new(py, dims)
     }
 
-    /// The array's dtype as a `NumPy` dtype string (e.g. `"float64"`,
-    /// `"int8"`). Naming is broader than reading: a dtype can be named
-    /// here and still be refused by `read_subset` until it is added to
-    /// `for_each_supported_dtype!`. Dtypes we can neither read nor name
-    /// safely yield a string `numpy.dtype()` rejects — see
-    /// [`zarrs_dtype_to_numpy_str`] for why that is deliberate.
+    /// The array's dtype as an argument of `numpy.dtype`: a string (e.g.
+    /// `"float64"`, `"datetime64[s]"`), or for a structured dtype a list of
+    /// `(name, dtype)` tuples. Dtypes we cannot read yield a string
+    /// `numpy.dtype()` rejects — see [`zarrs_dtype_to_numpy_str`] for why
+    /// that is deliberate.
     #[getter]
-    fn dtype(&self) -> String {
-        zarrs_dtype_to_numpy_str(self.array.data_type())
+    fn dtype<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        numpy_dtype(py, &zarrs_dtype_to_numpy_descr(self.array.data_type()))
     }
 
     /// Whether this handle keeps the shard indexes it reads for its life
@@ -2730,10 +2800,10 @@ impl ZarrsArrayHandle {
     /// The `NumPy` dtype the read materialises, which `RustyBackendArray` casts
     /// the returned buffer to. Equal to [`Self::dtype`] for every dtype (vlen
     /// `string` is declared and read as numpy-2 `StringDType`, as with
-    /// `engine="zarr"`). See [`zarrs_dtype_read_numpy_str`].
+    /// `engine="zarr"`).
     #[getter]
-    fn read_dtype(&self) -> String {
-        zarrs_dtype_read_numpy_str(self.array.data_type())
+    fn read_dtype<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.dtype(py)
     }
 
     /// The array's codec setup as a JSON string of Zarr v3 array metadata,
@@ -2900,6 +2970,10 @@ impl ZarrsArrayHandle {
         if let Some(result) = self.read_string_subset(py, &axes, points)? {
             return Ok(result);
         }
+        // So are the dtypes read as bytes (`datetime64`, `complex64`, ...).
+        if let Some(result) = self.read_bytes_subset(py, &axes, points)? {
+            return Ok(result);
+        }
 
         let array = self.array.clone();
         let shards = self.shards_for_read();
@@ -2943,8 +3017,7 @@ impl ZarrsArrayHandle {
             // The store's own spelling — see `zarrs_dtype_zarr_name`.
             let name = zarrs_dtype_zarr_name(other);
             Err(PyNotImplementedError::new_err(format!(
-                "rustytree: dtype {name} is not yet supported by ZarrsArrayHandle.read_subset; \
-                 supported today: bool, int{{8,16,32,64}}, uint{{8,16,32,64}}, float{{32,64}}"
+                "rustytree: dtype {name} is not supported by ZarrsArrayHandle.read_subset"
             )))
         })
     }
@@ -2956,6 +3029,18 @@ impl ZarrsArrayHandle {
             zarrs_dtype_to_numpy_str(self.array.data_type())
         )
     }
+}
+
+/// `bytes`, the elements of an array of `data_type`, as a 1-D `NumPy` array of
+/// its dtype: a view, as every bit pattern of the dtypes that
+/// [`raw_element_size`] knows is a value.
+pub(crate) fn bytes_to_pyarray<'py>(
+    py: Python<'py>,
+    bytes: Vec<u8>,
+    data_type: &DataType,
+) -> PyResult<Bound<'py, PyAny>> {
+    let descr = numpy_dtype(py, &zarrs_dtype_to_numpy_descr(data_type))?;
+    PyArray1::from_vec(py, bytes).call_method1("view", (PyArrayDescr::new(py, descr)?,))
 }
 
 /// Build a flat 1-D numpy `object` array of `PyString`s from a string slice.
@@ -3049,32 +3134,31 @@ pub(crate) fn reopen_handle(
 ///   `engine="zarr"` declares it on xarray 2026.9. The Python backend also
 ///   sets `encoding["dtype"]` to it, which is what keeps xarray's
 ///   `Numpy2StringDTypeCoder` from converting the variable to `object`.
-/// - `fixed_length_utf32` (numpy `<U…`) → `"<U{n}"`, fixed-width unicode with
-///   `n` = the element capacity in code points — matching what `engine="zarr"`
-///   materialises for that dtype (declared and read alike).
-/// - Names we can't read and can't safely rename (`numpy.datetime64`, `r32`, …)
+/// - every other dtype of fixed size that rustytree reads is named by
+///   [`descr`]: `"<U{n}"` for `fixed_length_utf32`, `"datetime64[s]"`, `"S4"`.
+///   A structured dtype has no string `np.dtype()` takes with the names of its
+///   fields: this is its description as JSON ([`zarrs_dtype_to_numpy_descr`]
+///   keeps the list).
+/// - Names we can't read and can't safely rename (`r32`, `bfloat16`, …)
 ///   pass through and make `np.dtype()` raise `TypeError` at open. That loud
 ///   failure is intended.
 pub(crate) fn zarrs_dtype_to_numpy_str(dtype: &DataType) -> String {
-    if dtype.is::<data_type::BytesDataType>() {
-        return "object".to_owned();
+    match zarrs_dtype_to_numpy_descr(dtype) {
+        serde_json::Value::String(name) => name,
+        fields => fields.to_string(),
     }
-    if dtype.is::<data_type::StringDataType>() {
-        return "T".to_owned();
-    }
-    if let Some(utf32) = dtype.downcast_ref::<data_type::FixedLengthUTF32DataType>() {
-        return format!("<U{}", utf32.capacity_code_points().get());
-    }
-    zarrs_dtype_zarr_name(dtype)
 }
 
-/// The `NumPy` dtype the *read* materialises — what `RustyBackendArray` casts the
-/// returned buffer to (string-like reads come back from Rust as an `object`
-/// array of `str`). It equals the declared [`zarrs_dtype_to_numpy_str`] for
-/// every dtype; variable-length `string` reads as numpy-2 `StringDType`
-/// (`"T"`), which is why the package floor is `numpy>=2.0`.
-pub(crate) fn zarrs_dtype_read_numpy_str(dtype: &DataType) -> String {
-    zarrs_dtype_to_numpy_str(dtype)
+/// [`zarrs_dtype_to_numpy_str`], with the fields of a structured dtype as a
+/// list, for [`numpy_dtype`].
+fn zarrs_dtype_to_numpy_descr(dtype: &DataType) -> serde_json::Value {
+    if dtype.is::<data_type::BytesDataType>() {
+        return "object".into();
+    }
+    if dtype.is::<data_type::StringDataType>() {
+        return "T".into();
+    }
+    descr(dtype).unwrap_or_else(|| zarrs_dtype_zarr_name(dtype).into())
 }
 
 /// The dtype's Zarr V3 name — the spelling that appears in the store's
@@ -3195,7 +3279,7 @@ fn named_objects(metadata: &[MetadataV3]) -> serde_json::Result<serde_json::Valu
 
 #[cfg(test)]
 mod tests {
-    use super::{zarrs_dtype_read_numpy_str, zarrs_dtype_to_numpy_str};
+    use super::zarrs_dtype_to_numpy_str;
     use crate::dtype_dispatch::for_each_supported_dtype;
     use zarrs::array::{ArraySubset, DataType, data_type};
 
@@ -3792,12 +3876,9 @@ mod tests {
             // vlen `string` is declared numpy-2 `StringDType`, as
             // `engine="zarr"` declares it.
             (data_type::string(), "T"),
-            // Readable-name-only fallthrough that numpy does accept.
             (data_type::float16(), "float16"),
         ] {
             assert_eq!(zarrs_dtype_to_numpy_str(&dtype), expected);
-            // Every dtype reads as the dtype it is declared.
-            assert_eq!(zarrs_dtype_read_numpy_str(&dtype), expected);
         }
     }
 
@@ -3830,7 +3911,7 @@ mod tests {
             assert_eq!(primitive_for(&dtype), expected);
         }
 
-        // complex64 is nameable but not readable — it must reach the
+        // complex64 is read as its bytes (`numpy_types`) — it must reach the
         // fallback arm, not silently pick a primitive.
         assert_eq!(primitive_for(&data_type::complex64()), "unsupported");
     }
